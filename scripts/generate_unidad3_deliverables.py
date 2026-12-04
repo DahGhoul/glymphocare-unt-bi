@@ -304,7 +304,7 @@ def _generate_diagrams_and_charts(stats: dict) -> None:
     node(3.05, 2.65, 2.25, 1.35, "Backend FastAPI", "Motor Reglas Deterministas\nSciPy (Spearman) + PDF/CSV", bg="#F8FAFC", border="#0F766E")
     node(6.05, 3.10, 2.15, 1.00, "ETL Idempotente", "PSQI (C1-C7) + DTI-ALPS\nDeltas Δ NULL-safe", bg="#EEF2FF", border="#3B4990", title_c="#3B4990")
     node(6.05, 1.45, 3.85, 1.20, "Amazon RDS (PostgreSQL 16)", "glympho_oltp (13 tablas de dominio)\nglympho_dw (4 hechos estrella · 17 medidas)", bg="#ECFDF5", border="#0F766E")
-    node(3.05, 0.45, 2.25, 1.20, "Google Gemini Auditado", "gemini-3-flash-preview\nValidador anti-predicción (sin ML)", bg="#EEF2FF", border="#3B4990", title_c="#3B4990")
+    node(3.05, 0.45, 2.25, 1.20, "Google Gemini Auditado", "gemini-3.5-flash\nValidador anti-predicción (sin ML)", bg="#EEF2FF", border="#3B4990", title_c="#3B4990")
     node(0.25, 0.45, 2.15, 1.20, "AWS S3 / Evidencia SQL", "Auditoría SQL READ-ONLY\nRespaldos CSV/PDF", bg="#FFFBEB", border="#B45309", title_c="#B45309")
 
     for x1, y1, x2, y2 in [
@@ -361,16 +361,19 @@ def _generate_diagrams_and_charts(stats: dict) -> None:
     plt.savefig(ASSETS_DIR / "star_datamart.png", dpi=220)
     plt.close()
 
-    # 3. Grafico por Facultad
+    # 3. Grafico por Facultad con etiquetas directas
     facs = [r["facultad"].replace(" y Ciencias de la Comunicación", "") for r in stats["fac_rows"]]
     buenos = [int(r["buenos"]) for r in stats["fac_rows"]]
     malos = [int(r["malos"]) for r in stats["fac_rows"]]
-    fig, ax = plt.subplots(figsize=(7.6, 3.6), dpi=220)
+    fig, ax = plt.subplots(figsize=(7.6, 3.8), dpi=220)
     x = range(len(facs))
-    ax.bar(x, buenos, width=0.35, label="Buen dormidor (PSQI <= 5)", color="#0F766E")
-    ax.bar([i + 0.36 for i in x], malos, width=0.35, label="Mal dormidor (PSQI > 5)", color="#B45309")
+    b1 = ax.bar(x, buenos, width=0.35, label="Buen dormidor (PSQI <= 5)", color="#0F766E")
+    b2 = ax.bar([i + 0.36 for i in x], malos, width=0.35, label="Mal dormidor (PSQI > 5)", color="#B45309")
+    ax.bar_label(b1, padding=2, fontsize=8.0, fontweight="bold", color="#0F766E")
+    ax.bar_label(b2, padding=2, fontsize=8.0, fontweight="bold", color="#B45309")
     ax.set_xticks([i + 0.18 for i in x])
     ax.set_xticklabels(facs, fontsize=9)
+    ax.set_ylim(0, max(buenos + malos + [10]) * 1.18)
     ax.set_ylabel("Evaluaciones PSQI")
     ax.set_title("KPI-01 · Clasificación de Calidad del Sueño por Facultad UNT", fontsize=10.2, fontweight="bold")
     ax.legend(frameon=False, fontsize=8.5)
@@ -378,13 +381,14 @@ def _generate_diagrams_and_charts(stats: dict) -> None:
     plt.savefig(ASSETS_DIR / "chart_cohorte_psqi.png", dpi=220)
     plt.close()
 
-    # 4. Grafico ALPS por Categoria PSQI
+    # 4. Grafico ALPS por Categoria PSQI con etiquetas directas
     cats = [r["categoria_psqi"] for r in stats["cat_alps"]]
     alps_vals = [float(r["alps_prom"]) for r in stats["cat_alps"]]
-    fig, ax = plt.subplots(figsize=(7.6, 3.6), dpi=220)
-    ax.bar(cats, alps_vals, width=0.45, color=["#0F766E" if v >= 1.30 else "#B45309" for v in alps_vals])
+    fig, ax = plt.subplots(figsize=(7.6, 3.8), dpi=220)
+    bars_a = ax.bar(cats, alps_vals, width=0.45, color=["#0F766E" if v >= 1.30 else "#B45309" for v in alps_vals])
+    ax.bar_label(bars_a, fmt="%.3f", padding=3, fontsize=8.5, fontweight="bold", color="#14202B")
     ax.axhline(1.30, color="#3B4990", ls="--", lw=1.2, label="Umbral preservado (>= 1.30)")
-    ax.set_ylim(1.0, 1.75)
+    ax.set_ylim(1.0, 1.80)
     ax.set_ylabel("Índice DTI-ALPS Promedio")
     ax.set_title("KPI-03 / KPI-04 · Índice DTI-ALPS según Categoría PSQI", fontsize=10.2, fontweight="bold")
     ax.tick_params(axis="x", labelsize=8.2)
@@ -422,10 +426,11 @@ SCREEN_SPECS = [
         "fig": "Figura 02",
         "shot": "05_participante_ia.png",
         "user_desc": (
-            "Muestra el seguimiento individual del estudiante anonimizado: PSQI actual, delta longitudinal ΔPSQI, "
-            "Índice DTI-ALPS actual y ΔALPS. Incluye gráfico dual de evolución temporal, comparativa de los 7 "
-            "componentes C1–C7 (medición inicial vs. última), alertas disparadas por el motor de reglas deterministas "
-            "y el botón 'Generar lectura IA' con validación auditada y persistencia en interpretacion_gemini."
+            "Muestra el seguimiento individual del estudiante anonimizado: filtros rápidos (Todos, alertas críticas, "
+            "empeoraron ΔPSQI > 0), PSQI actual, ΔPSQI, Índice DTI-ALPS actual y ΔALPS. Incluye gráfico dual etiquetado, "
+            "comparativa de los 7 componentes C1–C7 con etiquetas directas, Hallazgos Individuales Automáticos BI, "
+            "reglas deterministas (o tarjeta preventiva R-OPT para perfiles óptimos), interpretación estructurada "
+            "con Google Gemini (gemini-3.5-flash) en 4 bloques y tablas completas de mediciones PSQI C1–C7 y MRI-DTI."
         ),
         "code_file": GLYMPHO_ROOT / "backend" / "app" / "services" / "llm_service.py",
         "code_anchor": "def validate_ai_output(",
@@ -442,9 +447,9 @@ SCREEN_SPECS = [
         "fig": "Figura 03",
         "shot": "06_captura_psqi.png",
         "user_desc": (
-            "Digitaliza los 19 ítems autoevaluados del Índice de Calidad del Sueño de Pittsburgh (Buysse et al., 1989). "
-            "Al enviar, el backend calcula automáticamente los 7 componentes C1–C7, asigna la clasificación dicotómica "
-            "(> 5) y de 4 niveles, evalúa las reglas deterministas e inserta los hechos en el Data Mart mediante ETL."
+            "Digitaliza los 19 ítems autoevaluados del Índice de Calidad del Sueño de Pittsburgh (Buysse et al., 1989) "
+            "con vista previa en tiempo real de los 7 componentes C1–C7, eficiencia del sueño y categoría gradual. "
+            "Al enviar, el backend persiste en OLTP, evalúa las reglas deterministas y actualiza el Data Mart vía ETL."
         ),
         "code_file": GLYMPHO_ROOT / "etl" / "psqi_calculator.py",
         "code_anchor": "def compute_psqi(",
@@ -501,8 +506,8 @@ SCREEN_SPECS = [
         "user_desc": (
             "Presenta los 5 KPIs oficiales de Inteligencia de Negocios con sus semáforos (KPI-01 Mala Calidad PSQI, "
             "KPI-02 Evolución Favorable, KPI-03 Brecha Glinfática, KPI-04 ALPS Preservado y KPI-05 Alertas Críticas), "
-            "la barra de segmentación por fecha/día/facultad/escuela/pipeline, comparativa por facultad, tendencia "
-            "longitudinal y el módulo acotado 'Interpretar con Gemini'."
+            "segmentación por fecha/día/facultad/escuela/pipeline, comparativa por facultad y tendencia longitudinal "
+            "con etiquetas directas, Hallazgos Automáticos BI (Insights) e Interpretación Acotada con Gemini."
         ),
         "code_file": GLYMPHO_ROOT / "backend" / "app" / "routers" / "dashboard.py",
         "code_anchor": "def compute_executive_payload(",
@@ -595,9 +600,9 @@ SCREEN_SPECS = [
         "fig": "Figura 11",
         "shot": "11_admin_etl.png",
         "user_desc": (
-            "Exclusiva para el rol 'admin'. Permite activar, crear o eliminar reglas deterministas en regla_decision, "
-            "inspeccionar la bitácora auditada de Gemini (interpretacion_gemini con estado APROBADA/RECHAZADA), "
-            "disparar manualmente el pipeline ETL hacia glympho_dw, gestionar roles RBAC y configurar la API key."
+            "Exclusiva para el rol 'admin'. Permite editar inline umbrales/severidad/recomendaciones en regla_decision "
+            "(incluyendo R-ALPS-P25 dinámico según percentil P25 de cohorte), ver conteo de disparos activos, "
+            "re-evaluar en lote toda la cohorte, auditar interpretacion_gemini, ejecutar ETL y gestionar roles RBAC."
         ),
         "code_file": GLYMPHO_ROOT / "backend" / "app" / "routers" / "admin.py",
         "code_anchor": "def create_rule(",
@@ -700,7 +705,7 @@ def build_memoria_descriptiva_doc() -> None:
     for sub, desc in [
         ("A) Lenguajes: ", "Python 3.13 (FastAPI, ETL, SciPy, ReportLab), TypeScript / React 19 (SPA + Apache ECharts) y PostgreSQL 16."),
         ("B) Base de Datos en AWS: ", "Amazon RDS for PostgreSQL 16 (us-east-2) alojando glympho_oltp (13 tablas de dominio) y glympho_dw (4 hechos estrella y 7 dimensiones)."),
-        ("C) IA Acotada: ", "Google Gemini API (gemini-3-flash-preview) con validador automático anti-predicción y anti-diagnóstico."),
+        ("C) IA Acotada: ", "Google Gemini API (gemini-3.5-flash con respaldo automático) y validador anti-predicción."),
     ]:
         add_c_p(desc, bold_prefix=sub, space=3)
 
@@ -997,6 +1002,14 @@ def _export_rds_backup_sql(out_path: Path) -> None:
                 col_list = ", ".join(cols)
                 parts.append(f"\n-- Data for {tbl} ({len(rows)} rows)\n")
                 for row in rows:
+                    if tbl == "glympho_oltp.configuracion_sistema":
+                        row_dict = dict(zip(cols, row))
+                        clave_low = str(row_dict.get("clave", "")).lower()
+                        if "key" in clave_low or "secret" in clave_low:
+                            row = tuple(
+                                "[CONFIGURAR_GEMINI_API_KEY]" if c == "valor" else row_dict[c]
+                                for c in cols
+                            )
                     vals = ", ".join(sql_lit(v) for v in row)
                     parts.append(f"INSERT INTO {tbl} ({col_list}) VALUES ({vals}) ON CONFLICT DO NOTHING;\n")
 
@@ -1020,7 +1033,10 @@ def build_zip_and_datos() -> None:
 
     datos_dir = UNIDAD3 / "Datos"
     datos_dir.mkdir(parents=True, exist_ok=True)
-    # Limpiar CSVs obsoletos de wearables v1 en UNIDAD3/Datos
+    # Limpiar carpeta/CSVs obsoletos de wearables v1 en UNIDAD3/Datos
+    old_wear_dir = datos_dir / "csv_wearables_ejemplo"
+    if old_wear_dir.exists():
+        shutil.rmtree(old_wear_dir, ignore_errors=True)
     for old_csv in (
         "plantilla_wearable_glymphocare.csv",
         "wearable_unt001_limpio_7noches.csv",
