@@ -1,110 +1,99 @@
-"""Validadores de calidad de datos para el proceso ETL (RETL-02)."""
+"""Validadores de calidad de datos para mediciones DTI-ALPS cargadas por CSV (RETL-02)."""
 
 from __future__ import annotations
 
 from datetime import date, datetime
 from typing import Any, Dict, List, Tuple
 
+from etl.psqi_calculator import compute_dti_alps
 
-REQUIRED_CSV_COLUMNS = [
-    "fecha",
-    "tib_min",
-    "tst_min",
-    "sol_min",
-    "despertares",
-    "min_n1",
-    "min_n2",
-    "min_n3",
-    "min_rem",
+
+REQUIRED_ALPS_CSV_COLUMNS = [
+    "codigo_anonimo",
+    "fecha_resonancia",
+    "pipeline",
+    "dxx_proy",
+    "dxx_asoc",
+    "dyy_proy",
+    "dzz_asoc",
 ]
 
 
-def validate_sleep_night_row(row: Dict[str, Any], row_index: int) -> Tuple[bool, Dict[str, Any] | None, str | None]:
+def validate_dti_alps_row(row: Dict[str, Any], row_index: int) -> Tuple[bool, Dict[str, Any] | None, str | None]:
     """
-    Valida coherencia fisiologica y de rangos para una noche de sueno (RETL-02):
-    - Fecha ISO valida (YYYY-MM-DD)
-    - Valores numericos no negativos
-    - 0 < TST <= 1440, 0 < TIB <= 1440
-    - TST + SOL <= TIB (WASO >= 0)
-    - |N1 + N2 + N3 + REM - TST| <= 1.0 min
+    Valida coherencia matematica y rangos fisiologicos de una medicion DTI-ALPS:
+    - Fecha ISO valida (YYYY-MM-DD), no futura
+    - Difusividades positivas (0.05..3.0 x10^-3 mm^2/s)
+    - Coherencia de indice_alps = media(Dxx_proy, Dxx_asoc) / media(Dyy_proy, Dzz_asoc)
     """
     try:
-        raw_fecha = str(row.get("fecha", "")).strip()
+        codigo = str(row.get("codigo_anonimo") or row.get("codigo_participante") or "").strip()
+        if not codigo:
+            return False, None, f"Fila {row_index}: falta 'codigo_anonimo'."
+
+        raw_fecha = str(row.get("fecha_resonancia") or row.get("fecha") or "").strip()
         if not raw_fecha:
-            return False, None, f"Fila {row_index}: falta 'fecha'."
+            return False, None, f"Fila {row_index}: falta 'fecha_resonancia'."
         parsed_fecha = datetime.strptime(raw_fecha[:10], "%Y-%m-%d").date()
         if parsed_fecha > date.today():
             return False, None, f"Fila {row_index}: fecha futura no permitida ({raw_fecha})."
 
-        tib = float(row["tib_min"])
-        tst = float(row["tst_min"])
-        sol = float(row["sol_min"])
-        despertares = int(float(row["despertares"]))
-        n1 = float(row["min_n1"])
-        n2 = float(row["min_n2"])
-        n3 = float(row["min_n3"])
-        rem = float(row["min_rem"])
+        pipeline = str(row.get("pipeline") or "FSL / TBSS + ROI manual").strip()
+        dxx_proy = float(row["dxx_proy"])
+        dxx_asoc = float(row["dxx_asoc"])
+        dyy_proy = float(row["dyy_proy"])
+        dzz_asoc = float(row["dzz_asoc"])
+
+        raw_rep = row.get("indice_alps")
+        indice_rep = float(raw_rep) if raw_rep not in (None, "", "null") else None
     except (KeyError, TypeError, ValueError) as exc:
         return False, None, f"Fila {row_index}: error de formato o columna faltante ({exc})."
 
-    if any(v < 0 for v in (tib, tst, sol, despertares, n1, n2, n3, rem)):
-        return False, None, f"Fila {row_index}: valores negativos no permitidos."
+    for name, val in (
+        ("dxx_proy", dxx_proy),
+        ("dxx_asoc", dxx_asoc),
+        ("dyy_proy", dyy_proy),
+        ("dzz_asoc", dzz_asoc),
+    ):
+        if val <= 0.05 or val > 3.0:
+            return False, None, f"Fila {row_index}: {name} ({val}) fuera de rango fisiologico (0.05..3.0)."
 
-    if tib <= 0 or tib > 1440 or tst <= 0 or tst > 1440:
-        return False, None, f"Fila {row_index}: TIB ({tib}) o TST ({tst}) fuera de rango (1..1440 min)."
-
-    if sol > 360:
-        return False, None, f"Fila {row_index}: latencia SOL ({sol} min) excede maximo razonable (360 min)."
-
-    if despertares > 50:
-        return False, None, f"Fila {row_index}: numero de despertares ({despertares}) fuera de rango."
-
-    if tst + sol > tib + 0.01:
-        return (
-            False,
-            None,
-            f"Fila {row_index}: incoherencia TST+SOL ({tst+sol:.1f}) > TIB ({tib:.1f}).",
-        )
-
-    sum_stages = n1 + n2 + n3 + rem
-    if abs(sum_stages - tst) > 1.0:
-        return (
-            False,
-            None,
-            f"Fila {row_index}: suma de fases N1+N2+N3+REM ({sum_stages:.1f}) difiere de TST ({tst:.1f}).",
-        )
+    try:
+        calc = compute_dti_alps(dxx_proy, dxx_asoc, dyy_proy, dzz_asoc, indice_reportado=indice_rep)
+    except ValueError as exc:
+        return False, None, f"Fila {row_index}: {exc}"
 
     clean = {
-        "fecha": parsed_fecha,
-        "tib_min": round(tib, 2),
-        "tst_min": round(tst, 2),
-        "sol_min": round(sol, 2),
-        "despertares": despertares,
-        "min_n1": round(n1, 2),
-        "min_n2": round(n2, 2),
-        "min_n3": round(n3, 2),
-        "min_rem": round(rem, 2),
+        "codigo_anonimo": codigo,
+        "fecha_resonancia": parsed_fecha,
+        "pipeline": pipeline,
+        "roi_descripcion": str(row.get("roi_descripcion") or "ROI Esferica 5mm (Proyeccion/Asociacion)").strip(),
+        "param_adquisicion": str(row.get("param_adquisicion") or "MRI 3T DTI · b=1000 s/mm2").strip(),
+        "dxx_proy": round(dxx_proy, 4),
+        "dxx_asoc": round(dxx_asoc, 4),
+        "dyy_proy": round(dyy_proy, 4),
+        "dzz_asoc": round(dzz_asoc, 4),
+        "indice_alps": calc["indice_alps"],
+        "es_alps_preservado": calc["es_alps_preservado"],
     }
-    if "codigo_participante" in row and str(row["codigo_participante"]).strip():
-        clean["codigo_participante"] = str(row["codigo_participante"]).strip()
     return True, clean, None
 
 
-def validate_csv_records(rows: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], List[str]]:
-    """Valida lote de filas de CSV deduplicando por fecha (y codigo si viene)."""
+def validate_alps_csv_records(rows: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], List[str]]:
+    """Valida lote de filas CSV de mediciones DTI-ALPS deduplicando por (codigo_anonimo, fecha_resonancia)."""
     valid: List[Dict[str, Any]] = []
     errors: List[str] = []
     seen_keys = set()
 
-    for idx, row in enumerate(rows, start=2):  # fila 1 = encabezado
-        ok, clean, err = validate_sleep_night_row(row, idx)
+    for idx, row in enumerate(rows, start=2):
+        ok, clean, err = validate_dti_alps_row(row, idx)
         if not ok or clean is None:
             if err:
                 errors.append(err)
             continue
-        dedup_key = (clean.get("codigo_participante", ""), clean["fecha"])
+        dedup_key = (clean["codigo_anonimo"], clean["fecha_resonancia"])
         if dedup_key in seen_keys:
-            errors.append(f"Fila {idx}: fecha duplicada ({clean['fecha']}) ignorada.")
+            errors.append(f"Fila {idx}: registro duplicado ({clean['codigo_anonimo']} / {clean['fecha_resonancia']}) ignorado.")
             continue
         seen_keys.add(dedup_key)
         valid.append(clean)

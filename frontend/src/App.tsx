@@ -7,7 +7,6 @@ import { AdminPage } from './pages/AdminPage';
 import { DataCapturePage } from './pages/DataCapturePage';
 import { ExecutiveDashboardPage } from './pages/ExecutiveDashboardPage';
 import { GlymphaticPage } from './pages/GlymphaticPage';
-import { HabitsCorrelationPage } from './pages/HabitsCorrelationPage';
 import { LoginPage } from './pages/LoginPage';
 import { ParticipantProfilePage } from './pages/ParticipantProfilePage';
 import { ReportsPage } from './pages/ReportsPage';
@@ -44,7 +43,6 @@ export function App() {
               <Route index element={<ExecutiveDashboardPage />} />
               <Route path="calidad-psqi" element={<SubjectiveQualityPage />} />
               <Route path="limpieza-cerebral" element={<GlymphaticPage />} />
-              <Route path="habitos" element={<HabitsCorrelationPage />} />
               <Route path="participantes" element={<ParticipantProfilePage />} />
               <Route path="captura" element={<DataCapturePage />} />
               <Route path="reportes" element={<ReportsPage />} />

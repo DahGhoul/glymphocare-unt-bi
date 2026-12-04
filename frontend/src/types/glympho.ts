@@ -14,29 +14,37 @@ export interface GlobalFilters {
   facultad: string;
   carrera: string;
   ciclo: string;
-  pantallas: string;
-  cafeina: string;
-  ejercicio: string;
-  estres: string;
+  sexo: string;
+  categoria_psqi: string;
+  pipeline: string;
+  dia_semana: string;
 }
 
 export interface FilterOptions {
   facultades: string[];
   carreras: { facultad: string; carrera: string }[];
   ciclos: number[];
-  min_fecha: string | null;
-  max_fecha: string | null;
+  sexos: string[];
+  categorias_psqi: string[];
+  pipelines: string[];
+  dias_semana: string[];
+  date_range: { min: string | null; max: string | null };
 }
 
 export interface RuleAlert {
-  rule_id: number;
-  kpi_codigo: string;
-  valor_actual: number;
+  regla_id: number;
+  codigo_regla: string;
+  nombre_regla: string;
+  kpi_objetivo: string;
+  valor_actual: number | null;
+  valor_disparo: string;
   operador: string;
   umbral: number;
-  severidad: 'info' | 'alerta' | 'critico';
-  titulo: string;
+  severidad: 'Informativa' | 'Moderada' | 'Critica';
+  es_alerta_critica: boolean;
+  tipo_recomendacion: string;
   texto_recomendacion: string;
+  referencia_cientifica?: string;
 }
 
 export interface ReportRow {
@@ -62,10 +70,13 @@ export interface ReportData {
 }
 
 export interface AiInterpretation {
+  interpretacion_id?: number | null;
+  modelo_llm: string;
   provider_used: string;
+  estado_validacion: 'APROBADA' | 'RECHAZADA';
   resumen_ejecutivo: string;
-  componentes_criticos: string;
-  analisis_glinfatico_n3: string;
+  componentes_psqi_criticos: string;
+  lectura_dti_alps: string;
   plan_accion: string[];
   aviso_no_clinico: string;
 }

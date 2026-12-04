@@ -1,0 +1,4 @@
+﻿codigo_anonimo,fecha_resonancia,pipeline,roi_descripcion,param_adquisicion,dxx_proy,dxx_asoc,dyy_proy,dzz_asoc,indice_alps
+UNT-004,2026-11-25,FSL / TBSS + ROI manual,ROI Esferica 5mm,MRI 3T DTI,0.6900,0.6700,0.4500,0.4500,1.5111
+UNT-005,2026-11-25,FSL / TBSS + ROI manual,ROI Esferica 5mm,MRI 3T DTI,0.6800,0.6600,0.4500,0.4500,1.9900
+UNT-006,2029-12-01,alps automatizado (GitHub),ROI JHU-ICBM,MRI 3T DTI,0.6500,0.6300,0.4600,0.4600,1.3913

@@ -21,12 +21,16 @@ admin_only = require_roles(["admin"])
 
 
 class RulePayload(BaseModel):
-    kpi_codigo: str
+    codigo_regla: str
+    nombre_regla: str
+    umbral_condicion: str
+    kpi_objetivo: str
     operador: str
-    umbral: float
-    severidad: str
-    titulo: str
+    umbral_valor: float
+    severidad: str  # Informativa | Moderada | Critica
+    tipo_recomendacion: str
     texto_recomendacion: str
+    referencia_cientifica: str = "Buysse et al. (1989); Taoka et al. (2017)"
     activo: bool = True
 
 
@@ -43,8 +47,12 @@ class AiConfigPayload(BaseModel):
 def list_rules(user=Depends(admin_only)):
     with get_db_conn() as conn:
         with conn.cursor() as cur:
-            cur.execute("SELECT * FROM glympho_oltp.recomendacion_regla ORDER BY kpi_codigo, id")
-            return cur.fetchall()
+            cur.execute("SELECT * FROM glympho_oltp.regla_decision ORDER BY regla_id")
+            rows = cur.fetchall()
+    return [
+        {**r, "umbral_valor": float(r["umbral_valor"]), "actualizado_en": r["actualizado_en"].isoformat()}
+        for r in rows
+    ]
 
 
 @router.post("/rules")
@@ -53,49 +61,96 @@ def create_rule(body: RulePayload, user=Depends(admin_only)):
         with conn.cursor() as cur:
             cur.execute(
                 """
-                INSERT INTO glympho_oltp.recomendacion_regla
-                    (kpi_codigo, operador, umbral, severidad, titulo, texto_recomendacion, activo)
-                VALUES (%s, %s, %s, %s, %s, %s, %s)
+                INSERT INTO glympho_oltp.regla_decision (
+                    codigo_regla, nombre_regla, umbral_condicion, kpi_objetivo, operador,
+                    umbral_valor, severidad, tipo_recomendacion, texto_recomendacion,
+                    referencia_cientifica, activo
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 RETURNING *
                 """,
-                (body.kpi_codigo, body.operador, body.umbral, body.severidad, body.titulo, body.texto_recomendacion, body.activo),
+                (
+                    body.codigo_regla.strip().upper(),
+                    body.nombre_regla.strip(),
+                    body.umbral_condicion.strip(),
+                    body.kpi_objetivo.strip().upper(),
+                    body.operador.strip(),
+                    body.umbral_valor,
+                    body.severidad,
+                    body.tipo_recomendacion.strip(),
+                    body.texto_recomendacion.strip(),
+                    body.referencia_cientifica.strip(),
+                    body.activo,
+                ),
             )
             created = cur.fetchone()
         conn.commit()
-    return created
+    return {**created, "umbral_valor": float(created["umbral_valor"]), "actualizado_en": created["actualizado_en"].isoformat()}
 
 
-@router.put("/rules/{rule_id}")
-def update_rule(rule_id: int, body: RulePayload, user=Depends(admin_only)):
+@router.put("/rules/{regla_id}")
+def update_rule(regla_id: int, body: RulePayload, user=Depends(admin_only)):
     with get_db_conn() as conn:
         with conn.cursor() as cur:
             cur.execute(
                 """
-                UPDATE glympho_oltp.recomendacion_regla
-                SET kpi_codigo = %s, operador = %s, umbral = %s, severidad = %s,
-                    titulo = %s, texto_recomendacion = %s, activo = %s, actualizado_en = NOW()
-                WHERE id = %s
+                UPDATE glympho_oltp.regla_decision
+                SET codigo_regla = %s, nombre_regla = %s, umbral_condicion = %s,
+                    kpi_objetivo = %s, operador = %s, umbral_valor = %s,
+                    severidad = %s, tipo_recomendacion = %s, texto_recomendacion = %s,
+                    referencia_cientifica = %s, activo = %s, actualizado_en = NOW()
+                WHERE regla_id = %s
                 RETURNING *
                 """,
-                (body.kpi_codigo, body.operador, body.umbral, body.severidad, body.titulo, body.texto_recomendacion, body.activo, rule_id),
+                (
+                    body.codigo_regla.strip().upper(),
+                    body.nombre_regla.strip(),
+                    body.umbral_condicion.strip(),
+                    body.kpi_objetivo.strip().upper(),
+                    body.operador.strip(),
+                    body.umbral_valor,
+                    body.severidad,
+                    body.tipo_recomendacion.strip(),
+                    body.texto_recomendacion.strip(),
+                    body.referencia_cientifica.strip(),
+                    body.activo,
+                    regla_id,
+                ),
             )
             updated = cur.fetchone()
         conn.commit()
     if not updated:
         raise HTTPException(status_code=404, detail="Regla no encontrada.")
-    return updated
+    return {**updated, "umbral_valor": float(updated["umbral_valor"]), "actualizado_en": updated["actualizado_en"].isoformat()}
 
 
-@router.delete("/rules/{rule_id}")
-def delete_rule(rule_id: int, user=Depends(admin_only)):
+@router.delete("/rules/{regla_id}")
+def delete_rule(regla_id: int, user=Depends(admin_only)):
     with get_db_conn() as conn:
         with conn.cursor() as cur:
-            cur.execute("DELETE FROM glympho_oltp.recomendacion_regla WHERE id = %s RETURNING id", (rule_id,))
+            cur.execute("DELETE FROM glympho_oltp.regla_decision WHERE regla_id = %s RETURNING regla_id", (regla_id,))
             deleted = cur.fetchone()
         conn.commit()
     if not deleted:
         raise HTTPException(status_code=404, detail="Regla no encontrada.")
-    return {"deleted": rule_id}
+    return {"deleted": regla_id}
+
+
+@router.get("/ai-logs")
+def list_ai_logs(user=Depends(admin_only)):
+    with get_db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT i.interpretacion_id, i.modelo_llm, i.nivel_resumen, i.estado_validacion,
+                       i.resumen_texto, i.fecha_generacion, p.codigo_anonimo AS participante_codigo
+                FROM glympho_oltp.interpretacion_gemini i
+                LEFT JOIN glympho_oltp.participante p ON p.participante_id = i.participante_id
+                ORDER BY i.interpretacion_id DESC
+                LIMIT 25
+                """
+            )
+            rows = cur.fetchall()
+    return [{**r, "fecha_generacion": r["fecha_generacion"].isoformat()} for r in rows]
 
 
 @router.get("/users")
@@ -104,7 +159,8 @@ def list_users(user=Depends(admin_only)):
         with conn.cursor() as cur:
             cur.execute(
                 """
-                SELECT u.id, u.email, u.nombre_display, u.rol, u.activo, u.creado_en, p.codigo AS participante_codigo
+                SELECT u.id, u.email, u.nombre_display, u.rol, u.activo, u.creado_en,
+                       p.codigo_anonimo AS participante_codigo
                 FROM glympho_oltp.usuario u
                 LEFT JOIN glympho_oltp.participante p ON p.usuario_id = u.id
                 ORDER BY u.id

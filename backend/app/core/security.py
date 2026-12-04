@@ -57,7 +57,9 @@ def get_current_user(
         with conn.cursor() as cur:
             cur.execute(
                 """
-                SELECT u.id, u.email, u.nombre_display, u.rol, u.activo, p.codigo AS participante_codigo
+                SELECT u.id, u.email, u.nombre_display, u.rol, u.activo,
+                       p.codigo_anonimo AS participante_codigo,
+                       p.participante_id
                 FROM glympho_oltp.usuario u
                 LEFT JOIN glympho_oltp.participante p ON p.usuario_id = u.id
                 WHERE u.id = %s

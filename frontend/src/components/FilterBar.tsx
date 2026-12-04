@@ -18,7 +18,7 @@ export const FilterBar: React.FC = () => {
 
   return (
     <div className="bg-white border border-[#dce2ea] rounded-lg px-3.5 py-2.5 mb-4">
-      <div className="flex flex-wrap items-center gap-2.5">
+      <div className="flex flex-wrap items-center gap-2">
         <div className="flex items-center gap-1.5 text-[12px] font-semibold text-[#14202b] mr-1">
           <Filter size={14} strokeWidth={1.75} className="text-[#0f766e]" />
           <span>Segmentación BI</span>
@@ -46,6 +46,17 @@ export const FilterBar: React.FC = () => {
         />
 
         <select
+          value={filters.dia_semana}
+          onChange={(e) => setFilter('dia_semana', e.target.value)}
+          className="text-[12px] border border-[#dce2ea] rounded px-2 py-1 bg-[#f6f8fa] text-[#14202b]"
+        >
+          <option value="">Todos los días</option>
+          {(opts?.dias_semana || []).map((d) => (
+            <option key={d} value={d}>{d}</option>
+          ))}
+        </select>
+
+        <select
           value={filters.facultad}
           onChange={(e) => setFilter('facultad', e.target.value)}
           className="text-[12px] border border-[#dce2ea] rounded px-2 py-1 bg-[#f6f8fa] text-[#14202b]"
@@ -61,7 +72,7 @@ export const FilterBar: React.FC = () => {
           onChange={(e) => setFilter('carrera', e.target.value)}
           className="text-[12px] border border-[#dce2ea] rounded px-2 py-1 bg-[#f6f8fa] text-[#14202b]"
         >
-          <option value="">Todas las carreras</option>
+          <option value="">Todas las escuelas</option>
           {visibleCareers.map((c) => (
             <option key={c.carrera} value={c.carrera}>{c.carrera}</option>
           ))}
@@ -79,13 +90,25 @@ export const FilterBar: React.FC = () => {
         </select>
 
         <select
-          value={filters.pantallas}
-          onChange={(e) => setFilter('pantallas', e.target.value)}
+          value={filters.categoria_psqi}
+          onChange={(e) => setFilter('categoria_psqi', e.target.value)}
           className="text-[12px] border border-[#dce2ea] rounded px-2 py-1 bg-[#f6f8fa] text-[#14202b]"
         >
-          <option value="">Pantallas: todas</option>
-          <option value=">1h">Pantallas &gt; 1h</option>
-          <option value="<=1h">Pantallas &lt;= 1h</option>
+          <option value="">PSQI: todas las categorías</option>
+          {(opts?.categorias_psqi || []).map((cat) => (
+            <option key={cat} value={cat}>{cat}</option>
+          ))}
+        </select>
+
+        <select
+          value={filters.pipeline}
+          onChange={(e) => setFilter('pipeline', e.target.value)}
+          className="text-[12px] border border-[#dce2ea] rounded px-2 py-1 bg-[#f6f8fa] text-[#14202b]"
+        >
+          <option value="">DTI Pipeline: todos</option>
+          {(opts?.pipelines || []).map((p) => (
+            <option key={p} value={p}>{p}</option>
+          ))}
         </select>
 
         {activeCount > 0 && (

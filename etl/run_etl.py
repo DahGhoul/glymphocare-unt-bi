@@ -1,7 +1,8 @@
 """
-Proceso ETL completo e idempotente de GlymphoCare (RETL-01 .. RETL-06).
-Extrae desde glympho_oltp, valida/calcula PSQI (7 componentes), ESS y KPIs objetivos,
-y carga el Data Mart en esquema estrella (glympho_dw) registrando logs auditables.
+Proceso ETL idempotente de GlymphoCare v2 (RETL-01 .. RETL-06).
+Extrae desde glympho_oltp (13 tablas transaccionales), calcula PSQI (C1-C7),
+verifica DTI-ALPS, computa deltas longitudinales NULL-safe y carga el Data Mart
+en 4 esquemas en estrella (7 dimensiones, 17 medidas en grano puro).
 """
 
 from __future__ import annotations
@@ -9,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+from collections import defaultdict
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -20,7 +22,7 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from etl.psqi_calculator import compute_ess, compute_objective_kpis, compute_psqi
+from etl.psqi_calculator import compute_dti_alps, compute_psqi
 
 DIAS_SEMANA = {
     1: "Lunes",
@@ -63,96 +65,140 @@ def _rango_edad(edad: int) -> str:
     return "26+"
 
 
-def _ciclo_academico(fecha: date) -> str:
+def _semestre(fecha: date) -> str:
     return f"{fecha.year}-I" if fecha.month <= 7 else f"{fecha.year}-II"
 
 
-def _upsert_dim_tiempo(cur: psycopg.Cursor, fecha: date) -> int:
-    iso_dow = fecha.isoweekday()
-    iso_week = fecha.isocalendar().week
+def _ensure_static_dims(cur: psycopg.Cursor) -> Dict[str, Any]:
+    # Categoria PSQI
     cur.execute(
         """
-        INSERT INTO glympho_dw.dim_tiempo
-            (fecha, dia_semana_num, dia_semana, es_fin_semana, semana_anio, mes, mes_nombre, anio, ciclo_academico)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
-        ON CONFLICT (fecha) DO UPDATE SET
-            dia_semana_num = EXCLUDED.dia_semana_num,
-            dia_semana = EXCLUDED.dia_semana,
-            es_fin_semana = EXCLUDED.es_fin_semana
-        RETURNING tiempo_key
-        """,
-        (
-            fecha,
-            iso_dow,
-            DIAS_SEMANA[iso_dow],
-            iso_dow >= 6,
-            iso_week,
-            fecha.month,
-            MESES[fecha.month],
-            fecha.year,
-            _ciclo_academico(fecha),
-        ),
+        INSERT INTO glympho_dw.dim_categoria_psqi (categoria_psqi, clasificacion_dicotomica, rango_puntaje, escala_tipo, orden) VALUES
+            ('Buena calidad (0-5)', 'Buen dormidor', '0-5', 'Ordinal (0-21)', 1),
+            ('Mala calidad leve/moderada (6-10)', 'Mal dormidor', '6-10', 'Ordinal (0-21)', 2),
+            ('Bastante mala (11-15)', 'Mal dormidor', '11-15', 'Ordinal (0-21)', 3),
+            ('Mala calidad severa (16-21)', 'Mal dormidor', '16-21', 'Ordinal (0-21)', 4)
+        ON CONFLICT (categoria_psqi) DO NOTHING
+        """
     )
-    return cur.fetchone()["tiempo_key"]
+    cur.execute("SELECT categoria_psqi, categoria_psqi_key FROM glympho_dw.dim_categoria_psqi")
+    cat_map = {r["categoria_psqi"]: r["categoria_psqi_key"] for r in cur.fetchall()}
+
+    # Componentes PSQI
+    cur.execute("SELECT componente_id, codigo, nombre_componente, dominio_sueno, escala_max FROM glympho_oltp.componente_psqi")
+    comps = cur.fetchall()
+    if comps:
+        cur.executemany(
+            """
+            INSERT INTO glympho_dw.dim_componente_psqi
+                (componente_id_oltp, codigo, nombre_componente, dominio_sueno, escala_max)
+            VALUES (%s, %s, %s, %s, %s)
+            ON CONFLICT (componente_id_oltp) DO UPDATE SET
+                nombre_componente = EXCLUDED.nombre_componente,
+                dominio_sueno = EXCLUDED.dominio_sueno
+            """,
+            [(c["componente_id"], c["codigo"], c["nombre_componente"], c["dominio_sueno"], c["escala_max"]) for c in comps],
+        )
+    cur.execute("SELECT componente_id_oltp, codigo, componente_psqi_key FROM glympho_dw.dim_componente_psqi")
+    comp_by_id = {}
+    comp_by_code = {}
+    for r in cur.fetchall():
+        comp_by_id[r["componente_id_oltp"]] = r["componente_psqi_key"]
+        comp_by_code[r["codigo"]] = r["componente_psqi_key"]
+
+    # Neuroimagen ROI
+    cur.execute("SELECT protocolo_id, roi_descripcion, param_adquisicion, pipeline, tipo_marcador FROM glympho_oltp.protocolo_dti")
+    protos = cur.fetchall()
+    if protos:
+        cur.executemany(
+            """
+            INSERT INTO glympho_dw.dim_neuroimagen_roi
+                (protocolo_id_oltp, roi_descripcion, param_adquisicion, pipeline, tipo_marcador)
+            VALUES (%s, %s, %s, %s, %s)
+            ON CONFLICT (protocolo_id_oltp) DO UPDATE SET
+                roi_descripcion = EXCLUDED.roi_descripcion,
+                param_adquisicion = EXCLUDED.param_adquisicion,
+                pipeline = EXCLUDED.pipeline
+            """,
+            [(p["protocolo_id"], p["roi_descripcion"], p["param_adquisicion"], p["pipeline"], p["tipo_marcador"]) for p in protos],
+        )
+    cur.execute("SELECT protocolo_id_oltp, neuroimagen_roi_key FROM glympho_dw.dim_neuroimagen_roi")
+    roi_map = {r["protocolo_id_oltp"]: r["neuroimagen_roi_key"] for r in cur.fetchall()}
+
+    # Regla Decision
+    cur.execute("SELECT regla_id, codigo_regla, nombre_regla, umbral_condicion, severidad, tipo_recomendacion FROM glympho_oltp.regla_decision")
+    rules = cur.fetchall()
+    if rules:
+        cur.executemany(
+            """
+            INSERT INTO glympho_dw.dim_regla_decision
+                (regla_id_oltp, codigo_regla, nombre_regla, umbral_condicion, severidad, tipo_recomendacion)
+            VALUES (%s, %s, %s, %s, %s, %s)
+            ON CONFLICT (regla_id_oltp) DO UPDATE SET
+                nombre_regla = EXCLUDED.nombre_regla,
+                umbral_condicion = EXCLUDED.umbral_condicion,
+                severidad = EXCLUDED.severidad,
+                tipo_recomendacion = EXCLUDED.tipo_recomendacion
+            """,
+            [(r["regla_id"], r["codigo_regla"], r["nombre_regla"], r["umbral_condicion"], r["severidad"], r["tipo_recomendacion"]) for r in rules],
+        )
+    cur.execute("SELECT regla_id_oltp, regla_decision_key FROM glympho_dw.dim_regla_decision")
+    regla_map = {r["regla_id_oltp"]: r["regla_decision_key"] for r in cur.fetchall()}
+
+    return {
+        "cat": cat_map,
+        "comp_id": comp_by_id,
+        "comp_code": comp_by_code,
+        "roi": roi_map,
+        "regla": regla_map,
+    }
 
 
-def _upsert_dim_carrera(cur: psycopg.Cursor, carrera: str, facultad: str) -> int:
+def _sync_dim_tiempo(cur: psycopg.Cursor, fechas: set[date]) -> Dict[date, int]:
+    cur.execute("SELECT fecha, tiempo_key FROM glympho_dw.dim_tiempo")
+    t_map = {r["fecha"]: r["tiempo_key"] for r in cur.fetchall()}
+    missing = sorted(f for f in fechas if f and f not in t_map)
+    if missing:
+        rows = []
+        for f in missing:
+            dow = f.isoweekday()
+            rows.append((f, dow, DIAS_SEMANA[dow], dow >= 6, f.isocalendar().week, f.month, MESES[f.month], _semestre(f), f.year))
+        cur.executemany(
+            """
+            INSERT INTO glympho_dw.dim_tiempo
+                (fecha, dia_semana_num, dia_semana, es_fin_semana, semana_anio, mes, mes_nombre, semestre, anio)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+            ON CONFLICT (fecha) DO NOTHING
+            """,
+            rows,
+        )
+        cur.execute("SELECT fecha, tiempo_key FROM glympho_dw.dim_tiempo")
+        t_map = {r["fecha"]: r["tiempo_key"] for r in cur.fetchall()}
+    return t_map
+
+
+def _get_or_create_ia_dim(cur: psycopg.Cursor, ia_cache: Dict[tuple, int], estado: str, modelo: str, nivel: str) -> int:
+    key = (estado, modelo, nivel)
+    if key in ia_cache:
+        return ia_cache[key]
     cur.execute(
         """
-        INSERT INTO glympho_dw.dim_carrera (carrera, facultad)
-        VALUES (%s, %s)
-        ON CONFLICT (carrera) DO UPDATE SET facultad = EXCLUDED.facultad
-        RETURNING carrera_key
+        INSERT INTO glympho_dw.dim_interpretacion_ia (estado_validacion, modelo_llm, nivel_resumen)
+        VALUES (%s, %s, %s)
+        ON CONFLICT (estado_validacion, modelo_llm, nivel_resumen) DO NOTHING
         """,
-        (carrera, facultad),
+        (estado, modelo, nivel),
     )
-    return cur.fetchone()["carrera_key"]
-
-
-def _upsert_dim_participante(cur: psycopg.Cursor, part: Dict[str, Any]) -> int:
     cur.execute(
         """
-        INSERT INTO glympho_dw.dim_participante
-            (participante_id_oltp, codigo, edad, rango_edad, sexo, ciclo)
-        VALUES (%s, %s, %s, %s, %s, %s)
-        ON CONFLICT (participante_id_oltp) DO UPDATE SET
-            edad = EXCLUDED.edad,
-            rango_edad = EXCLUDED.rango_edad,
-            sexo = EXCLUDED.sexo,
-            ciclo = EXCLUDED.ciclo
-        RETURNING participante_key
+        SELECT interpretacion_ia_key FROM glympho_dw.dim_interpretacion_ia
+        WHERE estado_validacion = %s AND modelo_llm = %s AND nivel_resumen = %s
         """,
-        (
-            part["id"],
-            part["codigo"],
-            part["edad"],
-            _rango_edad(int(part["edad"])),
-            part["sexo"],
-            part["ciclo"],
-        ),
+        (estado, modelo, nivel),
     )
-    return cur.fetchone()["participante_key"]
-
-
-def _upsert_dim_habito(cur: psycopg.Cursor, h: Dict[str, str]) -> int:
-    cur.execute(
-        """
-        INSERT INTO glympho_dw.dim_habito
-            (uso_pantallas, cafeina, ejercicio, estres, regularidad_horarios)
-        VALUES (%s, %s, %s, %s, %s)
-        ON CONFLICT (uso_pantallas, cafeina, ejercicio, estres, regularidad_horarios)
-        DO UPDATE SET uso_pantallas = EXCLUDED.uso_pantallas
-        RETURNING habito_key
-        """,
-        (
-            h["pantallas_antes_dormir"],
-            h["cafeina_nivel"],
-            h["ejercicio_nivel"],
-            h["estres_nivel"],
-            h["regularidad_horarios"],
-        ),
-    )
-    return cur.fetchone()["habito_key"]
+    k = cur.fetchone()["interpretacion_ia_key"]
+    ia_cache[key] = k
+    return k
 
 
 def run_etl(
@@ -160,22 +206,17 @@ def run_etl(
     dsn: Optional[str] = None,
     participante_id: Optional[int] = None,
 ) -> Dict[str, Any]:
-    """Ejecuta el pipeline OLTP -> Data Mart (completo o incremental por participante) con log auditable."""
+    """Ejecuta el pipeline ETL completo (o incremental por participante_id) hacia glympho_dw."""
     conn_dsn = (dsn or get_dsn()).replace("postgresql+psycopg://", "postgresql://")
-    errors: List[str] = []
+    errores: List[str] = []
     filas_leidas = 0
     filas_cargadas = 0
     filas_rechazadas = 0
-    log_id: Optional[int] = None
 
     with psycopg.connect(conn_dsn, row_factory=dict_row) as conn:
         with conn.cursor() as cur:
             cur.execute(
-                """
-                INSERT INTO glympho_dw.etl_ejecucion_log (origen, estado)
-                VALUES (%s, 'en_proceso')
-                RETURNING id
-                """,
+                "INSERT INTO glympho_dw.etl_ejecucion_log (origen, estado) VALUES (%s, 'en_proceso') RETURNING id",
                 (origen,),
             )
             log_id = cur.fetchone()["id"]
@@ -183,287 +224,404 @@ def run_etl(
 
         try:
             with conn.cursor() as cur:
-                # Cache de fechas existentes en dim_tiempo para evitar round-trips repetidos
-                cur.execute("SELECT tiempo_key, fecha FROM glympho_dw.dim_tiempo")
-                tiempo_cache: Dict[date, int] = {r["fecha"]: r["tiempo_key"] for r in cur.fetchall()}
+                dims = _ensure_static_dims(cur)
 
-                def get_tiempo_key(f: date) -> int:
-                    if f not in tiempo_cache:
-                        tiempo_cache[f] = _upsert_dim_tiempo(cur, f)
-                    return tiempo_cache[f]
-
-                # 1. Dimensiones base de participantes y carreras
+                # 1. Participantes
+                part_sql = """
+                    SELECT p.participante_id, p.codigo_anonimo, p.sexo, p.anio_nac, p.ciclo_academico,
+                           c.nombre_carrera AS carrera, f.nombre_facultad AS facultad, f.codigo_facultad
+                    FROM glympho_oltp.participante p
+                    JOIN glympho_oltp.carrera c ON c.carrera_id = p.carrera_id
+                    JOIN glympho_oltp.facultad f ON f.facultad_id = c.facultad_id
+                """
+                params: tuple = ()
                 if participante_id is not None:
-                    cur.execute("SELECT * FROM glympho_oltp.participante WHERE id = %s", (participante_id,))
-                else:
-                    cur.execute("SELECT * FROM glympho_oltp.participante ORDER BY id")
+                    part_sql += " WHERE p.participante_id = %s"
+                    params = (participante_id,)
+                part_sql += " ORDER BY p.participante_id"
+                cur.execute(part_sql, params)
                 participantes = cur.fetchall()
-                part_map: Dict[int, Dict[str, Any]] = {}
-                carrera_cache: Dict[tuple[str, str], int] = {}
-                for p in participantes:
-                    pk = _upsert_dim_participante(cur, p)
-                    c_pair = (p["carrera"], p["facultad"])
-                    if c_pair not in carrera_cache:
-                        carrera_cache[c_pair] = _upsert_dim_carrera(cur, p["carrera"], p["facultad"])
-                    part_map[p["id"]] = {"participante_key": pk, "carrera_key": carrera_cache[c_pair], "codigo": p["codigo"]}
 
-                # Cargar habitos ordenados por participante y fecha
-                if participante_id is not None:
-                    cur.execute(
-                        "SELECT * FROM glympho_oltp.habito_sueno WHERE participante_id = %s ORDER BY fecha",
-                        (participante_id,),
+                ref_year = date.today().year
+                if participantes:
+                    cur.executemany(
+                        """
+                        INSERT INTO glympho_dw.dim_participante
+                            (participante_id_oltp, codigo_anonimo, sexo, anio_nac, edad, rango_edad,
+                             ciclo_academico, carrera, facultad, codigo_facultad)
+                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                        ON CONFLICT (participante_id_oltp) DO UPDATE SET
+                            sexo = EXCLUDED.sexo,
+                            anio_nac = EXCLUDED.anio_nac,
+                            edad = EXCLUDED.edad,
+                            rango_edad = EXCLUDED.rango_edad,
+                            ciclo_academico = EXCLUDED.ciclo_academico,
+                            carrera = EXCLUDED.carrera,
+                            facultad = EXCLUDED.facultad,
+                            codigo_facultad = EXCLUDED.codigo_facultad
+                        """,
+                        [
+                            (
+                                p["participante_id"],
+                                p["codigo_anonimo"],
+                                p["sexo"],
+                                p["anio_nac"],
+                                ref_year - p["anio_nac"],
+                                _rango_edad(ref_year - p["anio_nac"]),
+                                p["ciclo_academico"],
+                                p["carrera"],
+                                p["facultad"],
+                                p["codigo_facultad"],
+                            )
+                            for p in participantes
+                        ],
                     )
-                else:
-                    cur.execute("SELECT * FROM glympho_oltp.habito_sueno ORDER BY participante_id, fecha")
-                habitos_por_part: Dict[int, List[Dict[str, Any]]] = {}
-                hab_cache: Dict[tuple[str, str, str, str, str], int] = {}
-                for h in cur.fetchall():
-                    h_sig = (
-                        h["pantallas_antes_dormir"],
-                        h["cafeina_nivel"],
-                        h["ejercicio_nivel"],
-                        h["estres_nivel"],
-                        h["regularidad_horarios"],
-                    )
-                    if h_sig not in hab_cache:
-                        hab_cache[h_sig] = _upsert_dim_habito(cur, h)
-                    h["habito_key"] = hab_cache[h_sig]
-                    habitos_por_part.setdefault(h["participante_id"], []).append(h)
+                cur.execute("SELECT participante_id_oltp, participante_key FROM glympho_dw.dim_participante")
+                part_map = {r["participante_id_oltp"]: r["participante_key"] for r in cur.fetchall()}
 
-                default_habito_key = _upsert_dim_habito(
-                    cur,
-                    {
-                        "pantallas_antes_dormir": "<=1h",
-                        "cafeina_nivel": "antes_14h_o_ninguna",
-                        "ejercicio_nivel": "<3_dias",
-                        "estres_nivel": "medio",
-                        "regularidad_horarios": "regular",
-                    },
+                # 2. Extraer evaluaciones PSQI, mediciones ALPS y recomendaciones
+                where_part = " WHERE participante_id = %s" if participante_id is not None else ""
+
+                cur.execute(
+                    f"""
+                    SELECT evaluacion_id, participante_id, fecha_evaluacion, hora_acostarse,
+                           minutos_latencia, hora_levantarse, horas_sueno_real,
+                           puntaje_global, es_mal_dormidor, categoria_psqi
+                    FROM glympho_oltp.evaluacion_psqi
+                    {where_part}
+                    ORDER BY participante_id, fecha_evaluacion ASC
+                    """,
+                    params,
                 )
+                evals = cur.fetchall()
 
-                def resolve_habito_key(part_id: int, ref_date: date) -> int:
-                    lista = habitos_por_part.get(part_id, [])
-                    if not lista:
-                        return default_habito_key
-                    elegido = lista[0]
-                    for item in lista:
-                        if item["fecha"] <= ref_date:
-                            elegido = item
-                        else:
-                            break
-                    return elegido["habito_key"]
+                cur.execute(
+                    """
+                    SELECT pc.evaluacion_id, c.codigo, pc.puntaje
+                    FROM glympho_oltp.puntaje_componente_psqi pc
+                    JOIN glympho_oltp.componente_psqi c ON c.componente_id = pc.componente_id
+                    """
+                )
+                comp_scores_by_eval: Dict[int, Dict[str, int]] = defaultdict(dict)
+                for r in cur.fetchall():
+                    comp_scores_by_eval[r["evaluacion_id"]][r["codigo"]] = int(r["puntaje"])
 
-                # 2. Procesar cuestionarios (PSQI + ESS) -> fact_cuestionario (prefetch masivo)
-                if participante_id is not None:
-                    cur.execute(
-                        "SELECT * FROM glympho_oltp.cuestionario_psqi WHERE participante_id = %s ORDER BY fecha",
-                        (participante_id,),
-                    )
-                else:
-                    cur.execute("SELECT * FROM glympho_oltp.cuestionario_psqi ORDER BY participante_id, fecha")
-                psqi_rows = cur.fetchall()
+                cur.execute("SELECT evaluacion_id, numero_item, valor_respuesta FROM glympho_oltp.respuesta_psqi")
+                resp_by_eval: Dict[int, Dict[str, int]] = defaultdict(dict)
+                for r in cur.fetchall():
+                    resp_by_eval[r["evaluacion_id"]][r["numero_item"]] = int(r["valor_respuesta"])
 
-                if participante_id is not None:
-                    cur.execute(
-                        "SELECT * FROM glympho_oltp.cuestionario_ess WHERE participante_id = %s",
-                        (participante_id,),
-                    )
-                else:
-                    cur.execute("SELECT * FROM glympho_oltp.cuestionario_ess")
-                ess_rows = cur.fetchall()
-                ess_by_key = {(r["participante_id"], r["fecha"]): r for r in ess_rows}
-                ess_by_part: Dict[int, List[Dict[str, Any]]] = {}
-                for er in ess_rows:
-                    ess_by_part.setdefault(er["participante_id"], []).append(er)
+                cur.execute(
+                    f"""
+                    SELECT alps_id, participante_id, protocolo_id, fecha_resonancia,
+                           dxx_proy, dxx_asoc, dyy_proy, dzz_asoc, indice_alps, es_alps_preservado
+                    FROM glympho_oltp.medicion_dti_alps
+                    {where_part}
+                    ORDER BY participante_id, fecha_resonancia ASC
+                    """,
+                    params,
+                )
+                alps_rows = cur.fetchall()
 
-                psqi_items_by_id: Dict[int, Dict[str, int]] = {}
-                ess_items_by_id: Dict[int, Dict[int, int]] = {}
-                if psqi_rows:
-                    psqi_ids = [r["id"] for r in psqi_rows]
-                    cur.execute(
-                        "SELECT psqi_id, item_codigo, valor FROM glympho_oltp.respuesta_psqi WHERE psqi_id = ANY(%s)",
-                        (psqi_ids,),
-                    )
-                    for r in cur.fetchall():
-                        psqi_items_by_id.setdefault(r["psqi_id"], {})[r["item_codigo"]] = int(r["valor"])
-                if ess_rows:
-                    ess_ids = [r["id"] for r in ess_rows]
-                    cur.execute(
-                        "SELECT ess_id, situacion_num, valor FROM glympho_oltp.respuesta_ess WHERE ess_id = ANY(%s)",
-                        (ess_ids,),
-                    )
-                    for r in cur.fetchall():
-                        ess_items_by_id.setdefault(r["ess_id"], {})[int(r["situacion_num"])] = int(r["valor"])
+                cur.execute(
+                    f"""
+                    SELECT recomendacion_id, participante_id, regla_id, es_alerta_critica, fecha_generacion
+                    FROM glympho_oltp.recomendacion_generada
+                    {where_part}
+                    ORDER BY recomendacion_id
+                    """,
+                    params,
+                )
+                rec_rows = cur.fetchall()
 
-                fact_cuest_batch: List[tuple] = []
-                for q in psqi_rows:
+                # Ultima interpretacion de Gemini por recomendacion o participante
+                cur.execute(
+                    """
+                    SELECT recomendacion_id, participante_id, modelo_llm, nivel_resumen, estado_validacion
+                    FROM glympho_oltp.interpretacion_gemini
+                    ORDER BY fecha_generacion DESC
+                    """
+                )
+                ia_by_rec: Dict[int, Dict[str, Any]] = {}
+                ia_by_part: Dict[int, Dict[str, Any]] = {}
+                for r in cur.fetchall():
+                    if r["recomendacion_id"] and r["recomendacion_id"] not in ia_by_rec:
+                        ia_by_rec[r["recomendacion_id"]] = r
+                    if r["participante_id"] and r["participante_id"] not in ia_by_part:
+                        ia_by_part[r["participante_id"]] = r
+
+                # Sincronizar fechas en dim_tiempo
+                fechas_necesarias = set()
+                for e in evals:
+                    fechas_necesarias.add(e["fecha_evaluacion"])
+                for a in alps_rows:
+                    fechas_necesarias.add(a["fecha_resonancia"])
+                for rec in rec_rows:
+                    fechas_necesarias.add(rec["fecha_generacion"].date())
+                tiempo_map = _sync_dim_tiempo(cur, fechas_necesarias)
+
+                # 3. Cargar Hecho 1 (Evaluacion PSQI) y Hecho 2 (Detalle Componentes C1-C7)
+                psqi_fact_batch = []
+                comp_fact_batch = []
+                prev_psqi_by_part: Dict[int, int] = {}
+
+                for ev in evals:
                     filas_leidas += 1
-                    pid = q["participante_id"]
-                    if pid not in part_map:
+                    eid = ev["evaluacion_id"]
+                    pid = ev["participante_id"]
+                    p_key = part_map.get(pid)
+                    t_key = tiempo_map.get(ev["fecha_evaluacion"])
+                    cat_key = dims["cat"].get(ev["categoria_psqi"])
+                    if not p_key or not t_key or not cat_key:
                         filas_rechazadas += 1
-                        errors.append(f"PSQI id={q['id']}: participante {pid} inexistente.")
+                        errores.append(f"PSQI eval_id={eid}: clave dimensional faltante.")
                         continue
 
-                    psqi_items = psqi_items_by_id.get(q["id"], {})
-                    ess_hdr = ess_by_key.get((pid, q["fecha"]))
-                    if not ess_hdr and ess_by_part.get(pid):
-                        ess_hdr = min(ess_by_part[pid], key=lambda x: abs((x["fecha"] - q["fecha"]).days))
-
-                    if not ess_hdr:
-                        filas_rechazadas += 1
-                        errors.append(f"PSQI id={q['id']} ({q['fecha']}): sin ESS asociado.")
-                        continue
-
-                    ess_items = ess_items_by_id.get(ess_hdr["id"], {})
-                    try:
-                        psqi_calc = compute_psqi(
-                            q["hora_acostarse"],
-                            int(q["minutos_latencia"]),
-                            q["hora_levantarse"],
-                            float(q["horas_sueno_real"]),
-                            psqi_items,
+                    scores = comp_scores_by_eval.get(eid, {})
+                    if len(scores) < 7 and eid in resp_by_eval:
+                        calc = compute_psqi(
+                            ev["hora_acostarse"],
+                            ev["minutos_latencia"],
+                            ev["hora_levantarse"],
+                            float(ev["horas_sueno_real"]),
+                            resp_by_eval[eid],
                         )
-                        ess_calc = compute_ess(ess_items)
+                        scores = {
+                            "C1": int(calc["c1_calidad"]),
+                            "C2": int(calc["c2_latencia"]),
+                            "C3": int(calc["c3_duracion"]),
+                            "C4": int(calc["c4_eficiencia"]),
+                            "C5": int(calc["c5_alteraciones"]),
+                            "C6": int(calc["c6_medicacion"]),
+                            "C7": int(calc["c7_disfuncion"]),
+                        }
+
+                    pg = int(ev["puntaje_global"])
+                    prev_pg = prev_psqi_by_part.get(pid)
+                    delta_psqi = (pg - prev_pg) if prev_pg is not None else None
+                    fav_psqi = (1 if delta_psqi < 0 else 0) if delta_psqi is not None else None
+                    prev_psqi_by_part[pid] = pg
+
+                    psqi_fact_batch.append(
+                        (
+                            eid,
+                            t_key,
+                            p_key,
+                            cat_key,
+                            pg,
+                            1 if ev["es_mal_dormidor"] else 0,
+                            1,
+                            delta_psqi,
+                            fav_psqi,
+                        )
+                    )
+
+                    for code in ("C1", "C2", "C3", "C4", "C5", "C6", "C7"):
+                        if code in scores and code in dims["comp_code"]:
+                            val_c = int(scores[code])
+                            comp_fact_batch.append(
+                                (
+                                    eid,
+                                    t_key,
+                                    p_key,
+                                    dims["comp_code"][code],
+                                    val_c,
+                                    1 if val_c >= 2 else 0,
+                                )
+                            )
+
+                if psqi_fact_batch:
+                    cur.executemany(
+                        """
+                        INSERT INTO glympho_dw.hecho_evaluacion_psqi (
+                            evaluacion_id_oltp, tiempo_key, participante_key, categoria_psqi_key,
+                            puntaje_global_psqi, indicador_mal_dormidor, cantidad_evaluaciones_psqi,
+                            delta_psqi_individual, indicador_evolucion_favorable_psqi, actualizado_en
+                        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, NOW())
+                        ON CONFLICT (evaluacion_id_oltp) DO UPDATE SET
+                            tiempo_key = EXCLUDED.tiempo_key,
+                            categoria_psqi_key = EXCLUDED.categoria_psqi_key,
+                            puntaje_global_psqi = EXCLUDED.puntaje_global_psqi,
+                            indicador_mal_dormidor = EXCLUDED.indicador_mal_dormidor,
+                            delta_psqi_individual = EXCLUDED.delta_psqi_individual,
+                            indicador_evolucion_favorable_psqi = EXCLUDED.indicador_evolucion_favorable_psqi,
+                            actualizado_en = NOW()
+                        """,
+                        psqi_fact_batch,
+                    )
+                    filas_cargadas += len(psqi_fact_batch)
+
+                if comp_fact_batch:
+                    cur.executemany(
+                        """
+                        INSERT INTO glympho_dw.hecho_detalle_componente_psqi (
+                            evaluacion_id_oltp, tiempo_key, participante_key, componente_psqi_key,
+                            puntaje_componente_psqi, indicador_componente_alterado, actualizado_en
+                        ) VALUES (%s, %s, %s, %s, %s, %s, NOW())
+                        ON CONFLICT (evaluacion_id_oltp, componente_psqi_key) DO UPDATE SET
+                            puntaje_componente_psqi = EXCLUDED.puntaje_componente_psqi,
+                            indicador_componente_alterado = EXCLUDED.indicador_componente_alterado,
+                            actualizado_en = NOW()
+                        """,
+                        comp_fact_batch,
+                    )
+                    filas_cargadas += len(comp_fact_batch)
+
+                # 4. Cargar Hecho 3 (Limpieza Cerebral DTI-ALPS)
+                alps_fact_batch = []
+                prev_alps_by_part: Dict[int, float] = {}
+                for row in alps_rows:
+                    filas_leidas += 1
+                    aid = row["alps_id"]
+                    pid = row["participante_id"]
+                    p_key = part_map.get(pid)
+                    t_key = tiempo_map.get(row["fecha_resonancia"])
+                    roi_key = dims["roi"].get(row["protocolo_id"])
+                    if not p_key or not t_key or not roi_key:
+                        filas_rechazadas += 1
+                        errores.append(f"ALPS alps_id={aid}: clave dimensional faltante.")
+                        continue
+
+                    try:
+                        calc = compute_dti_alps(
+                            float(row["dxx_proy"]),
+                            float(row["dxx_asoc"]),
+                            float(row["dyy_proy"]),
+                            float(row["dzz_asoc"]),
+                            indice_reportado=float(row["indice_alps"]),
+                        )
                     except ValueError as exc:
                         filas_rechazadas += 1
-                        errors.append(f"Cuestionario participante {pid} ({q['fecha']}): {exc}")
+                        errores.append(f"ALPS alps_id={aid}: {exc}")
                         continue
 
-                    tk = get_tiempo_key(q["fecha"])
-                    hk = resolve_habito_key(pid, q["fecha"])
-                    pm = part_map[pid]
-                    fact_cuest_batch.append(
+                    idx_alps = float(calc["indice_alps"])
+                    prev_a = prev_alps_by_part.get(pid)
+                    delta_a = round(idx_alps - prev_a, 4) if prev_a is not None else None
+                    fav_a = (1 if delta_a > 0 else 0) if delta_a is not None else None
+                    prev_alps_by_part[pid] = idx_alps
+
+                    alps_fact_batch.append(
                         (
-                            tk, pm["participante_key"], pm["carrera_key"], hk,
-                            psqi_calc["c1_calidad"], psqi_calc["c2_latencia"], psqi_calc["c3_duracion"],
-                            psqi_calc["c4_eficiencia"], psqi_calc["c5_alteraciones"],
-                            psqi_calc["c6_medicacion"], psqi_calc["c7_disfuncion"],
-                            psqi_calc["psqi_global"], ess_calc["ess_total"],
-                            psqi_calc["clasificacion_psqi"], ess_calc["clasificacion_ess"],
+                            aid,
+                            t_key,
+                            p_key,
+                            roi_key,
+                            calc["difusividad_perivascular_x"],
+                            calc["difusividad_referencia_yz"],
+                            idx_alps,
+                            1 if calc["es_alps_preservado"] else 0,
+                            1,
+                            delta_a,
+                            fav_a,
                         )
                     )
 
-                if fact_cuest_batch:
+                if alps_fact_batch:
                     cur.executemany(
                         """
-                        INSERT INTO glympho_dw.fact_cuestionario (
-                            tiempo_key, participante_key, carrera_key, habito_key,
-                            c1_calidad, c2_latencia, c3_duracion, c4_eficiencia,
-                            c5_alteraciones, c6_medicacion, c7_disfuncion,
-                            psqi_global, ess_total, clasificacion_psqi, clasificacion_ess, actualizado_en
-                        )
-                        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,NOW())
-                        ON CONFLICT (participante_key, tiempo_key) DO UPDATE SET
-                            carrera_key = EXCLUDED.carrera_key,
-                            habito_key = EXCLUDED.habito_key,
-                            c1_calidad = EXCLUDED.c1_calidad,
-                            c2_latencia = EXCLUDED.c2_latencia,
-                            c3_duracion = EXCLUDED.c3_duracion,
-                            c4_eficiencia = EXCLUDED.c4_eficiencia,
-                            c5_alteraciones = EXCLUDED.c5_alteraciones,
-                            c6_medicacion = EXCLUDED.c6_medicacion,
-                            c7_disfuncion = EXCLUDED.c7_disfuncion,
-                            psqi_global = EXCLUDED.psqi_global,
-                            ess_total = EXCLUDED.ess_total,
-                            clasificacion_psqi = EXCLUDED.clasificacion_psqi,
-                            clasificacion_ess = EXCLUDED.clasificacion_ess,
+                        INSERT INTO glympho_dw.hecho_limpieza_cerebral_alps (
+                            alps_id_oltp, tiempo_key, participante_key, neuroimagen_roi_key,
+                            difusividad_perivascular_x, difusividad_referencia_yz, indice_dti_alps,
+                            indicador_alps_preservado, cantidad_mediciones_alps,
+                            delta_alps_individual, indicador_evolucion_favorable_alps, actualizado_en
+                        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, NOW())
+                        ON CONFLICT (alps_id_oltp) DO UPDATE SET
+                            tiempo_key = EXCLUDED.tiempo_key,
+                            neuroimagen_roi_key = EXCLUDED.neuroimagen_roi_key,
+                            difusividad_perivascular_x = EXCLUDED.difusividad_perivascular_x,
+                            difusividad_referencia_yz = EXCLUDED.difusividad_referencia_yz,
+                            indice_dti_alps = EXCLUDED.indice_dti_alps,
+                            indicador_alps_preservado = EXCLUDED.indicador_alps_preservado,
+                            delta_alps_individual = EXCLUDED.delta_alps_individual,
+                            indicador_evolucion_favorable_alps = EXCLUDED.indicador_evolucion_favorable_alps,
                             actualizado_en = NOW()
                         """,
-                        fact_cuest_batch,
+                        alps_fact_batch,
                     )
-                    filas_cargadas += len(fact_cuest_batch)
+                    filas_cargadas += len(alps_fact_batch)
 
-                # 3. Procesar noches objetivas -> fact_sueno_noche (batch executemany)
-                if participante_id is not None:
-                    cur.execute(
-                        "SELECT * FROM glympho_oltp.registro_sueno_noche WHERE participante_id = %s ORDER BY fecha",
-                        (participante_id,),
-                    )
-                else:
-                    cur.execute("SELECT * FROM glympho_oltp.registro_sueno_noche ORDER BY participante_id, fecha")
+                # 5. Cargar Hecho 4 (Recomendaciones y Auditoria IA)
+                cur.execute("SELECT estado_validacion, modelo_llm, nivel_resumen, interpretacion_ia_key FROM glympho_dw.dim_interpretacion_ia")
+                ia_cache = {(r["estado_validacion"], r["modelo_llm"], r["nivel_resumen"]): r["interpretacion_ia_key"] for r in cur.fetchall()}
 
-                fact_nights_batch: List[tuple] = []
-                for n in cur.fetchall():
+                rec_fact_batch = []
+                for rec in rec_rows:
                     filas_leidas += 1
-                    pid = n["participante_id"]
-                    if pid not in part_map:
+                    rid = rec["recomendacion_id"]
+                    pid = rec["participante_id"]
+                    p_key = part_map.get(pid)
+                    t_key = tiempo_map.get(rec["fecha_generacion"].date())
+                    reg_key = dims["regla"].get(rec["regla_id"])
+                    if not p_key or not t_key or not reg_key:
                         filas_rechazadas += 1
-                        errors.append(f"Noche id={n['id']}: participante {pid} inexistente.")
                         continue
 
-                    tib = float(n["tib_min"])
-                    tst = float(n["tst_min"])
-                    sol = float(n["sol_min"])
-                    n1 = float(n["min_n1"])
-                    n2 = float(n["min_n2"])
-                    n3 = float(n["min_n3"])
-                    rem = float(n["min_rem"])
+                    ia_row = ia_by_rec.get(rid) or ia_by_part.get(pid)
+                    if ia_row:
+                        ia_key = _get_or_create_ia_dim(
+                            cur,
+                            ia_cache,
+                            ia_row["estado_validacion"],
+                            ia_row["modelo_llm"],
+                            ia_row["nivel_resumen"],
+                        )
+                        ia_valid = 1 if ia_row["estado_validacion"] == "APROBADA" else 0
+                    else:
+                        ia_key = _get_or_create_ia_dim(cur, ia_cache, "SIN_RESUMEN", "pendiente", "Individual")
+                        ia_valid = 0
 
-                    if tst + sol > tib + 0.01 or abs((n1 + n2 + n3 + rem) - tst) > 1.0:
-                        filas_rechazadas += 1
-                        errors.append(f"Noche id={n['id']}: inconsistencia matematica de tiempos/fases.")
-                        continue
-
-                    obj = compute_objective_kpis(tib, tst, sol, n3)
-                    tk = get_tiempo_key(n["fecha"])
-                    hk = resolve_habito_key(pid, n["fecha"])
-                    pm = part_map[pid]
-                    fact_nights_batch.append(
+                    rec_fact_batch.append(
                         (
-                            tk, pm["participante_key"], pm["carrera_key"], hk,
-                            tib, tst, sol, obj["waso_min"], int(n["despertares"]),
-                            n1, n2, n3, rem, obj["se_pct"], obj["pct_n3"], obj["indice_glinfatico"],
+                            rid,
+                            t_key,
+                            p_key,
+                            reg_key,
+                            ia_key,
+                            1,
+                            1 if rec["es_alerta_critica"] else 0,
+                            ia_valid,
                         )
                     )
 
-                if fact_nights_batch:
+                if rec_fact_batch:
                     cur.executemany(
                         """
-                        INSERT INTO glympho_dw.fact_sueno_noche (
-                            tiempo_key, participante_key, carrera_key, habito_key,
-                            tib_min, tst_min, sol_min, waso_min, despertares,
-                            min_n1, min_n2, min_n3, min_rem, se_pct, pct_n3, indice_glinfatico, actualizado_en
-                        )
-                        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,NOW())
-                        ON CONFLICT (participante_key, tiempo_key) DO UPDATE SET
-                            carrera_key = EXCLUDED.carrera_key,
-                            habito_key = EXCLUDED.habito_key,
-                            tib_min = EXCLUDED.tib_min,
-                            tst_min = EXCLUDED.tst_min,
-                            sol_min = EXCLUDED.sol_min,
-                            waso_min = EXCLUDED.waso_min,
-                            despertares = EXCLUDED.despertares,
-                            min_n1 = EXCLUDED.min_n1,
-                            min_n2 = EXCLUDED.min_n2,
-                            min_n3 = EXCLUDED.min_n3,
-                            min_rem = EXCLUDED.min_rem,
-                            se_pct = EXCLUDED.se_pct,
-                            pct_n3 = EXCLUDED.pct_n3,
-                            indice_glinfatico = EXCLUDED.indice_glinfatico,
+                        INSERT INTO glympho_dw.hecho_recomendacion_ia (
+                            recomendacion_id_oltp, tiempo_key, participante_key, regla_decision_key,
+                            interpretacion_ia_key, cantidad_recomendaciones,
+                            cantidad_alertas_criticas, cantidad_interpretaciones_validadas, actualizado_en
+                        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, NOW())
+                        ON CONFLICT (recomendacion_id_oltp) DO UPDATE SET
+                            regla_decision_key = EXCLUDED.regla_decision_key,
+                            interpretacion_ia_key = EXCLUDED.interpretacion_ia_key,
+                            cantidad_alertas_criticas = EXCLUDED.cantidad_alertas_criticas,
+                            cantidad_interpretaciones_validadas = EXCLUDED.cantidad_interpretaciones_validadas,
                             actualizado_en = NOW()
                         """,
-                        fact_nights_batch,
+                        rec_fact_batch,
                     )
-                    filas_cargadas += len(fact_nights_batch)
+                    filas_cargadas += len(rec_fact_batch)
 
-                estado = "completado_con_alertas" if errors else "completado"
+            estado_final = "completado_con_alertas" if filas_rechazadas > 0 else "completado"
+            with conn.cursor() as cur:
                 cur.execute(
                     """
                     UPDATE glympho_dw.etl_ejecucion_log
-                    SET fin = NOW(), estado = %s, filas_leidas = %s,
-                        filas_cargadas = %s, filas_rechazadas = %s, detalle_errores = %s::jsonb
+                    SET fin = NOW(), estado = %s, filas_leidas = %s, filas_cargadas = %s,
+                        filas_rechazadas = %s, detalle_errores = %s::jsonb
                     WHERE id = %s
                     """,
-                    (estado, filas_leidas, filas_cargadas, filas_rechazadas, json.dumps(errors[:50]), log_id),
+                    (estado_final, filas_leidas, filas_cargadas, filas_rechazadas, json.dumps(errores[:50]), log_id),
                 )
             conn.commit()
             return {
                 "log_id": log_id,
-                "estado": estado,
+                "estado": estado_final,
                 "filas_leidas": filas_leidas,
                 "filas_cargadas": filas_cargadas,
                 "filas_rechazadas": filas_rechazadas,
-                "errores": errors[:20],
+                "errores": errores[:10],
             }
         except Exception as exc:
             conn.rollback()
@@ -481,5 +639,4 @@ def run_etl(
 
 
 if __name__ == "__main__":
-    result = run_etl(origen="cli")
-    print("ETL finalizado:", json.dumps(result, ensure_ascii=False, indent=2))
+    print(json.dumps(run_etl(origen="cli"), indent=2, default=str))

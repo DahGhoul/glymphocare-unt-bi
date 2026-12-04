@@ -17,9 +17,9 @@ from app.routers import admin, ai_interpret, auth, capture, dashboard, reports
 settings = get_settings()
 
 app = FastAPI(
-    title="GlymphoCare BI API",
-    description="API analitica para medicion de calidad del sueno y limpieza cerebral (%N3) - UNT Grupo G5",
-    version="1.0.0",
+    title="GlymphoCare BI API (PSQI + DTI-ALPS)",
+    description="Plataforma analitica de Inteligencia de Negocios para Calidad del Sueno (PSQI) y Limpieza Cerebral (DTI-ALPS) - UNT Grupo G5",
+    version="2.0.0",
 )
 
 app.add_middleware(
@@ -42,8 +42,17 @@ app.include_router(admin.router)
 def health():
     with get_db_conn() as conn:
         with conn.cursor() as cur:
-            cur.execute("SELECT COUNT(*) AS n FROM glympho_dw.fact_sueno_noche")
-            noches = cur.fetchone()["n"]
             cur.execute("SELECT COUNT(*) AS n FROM glympho_dw.dim_participante")
-            parts = cur.fetchone()["n"]
-    return {"status": "ok", "database": "postgresql", "participantes": parts, "noches": noches}
+            parts = int(cur.fetchone()["n"])
+            cur.execute("SELECT COUNT(*) AS n FROM glympho_dw.hecho_evaluacion_psqi")
+            psqi_cnt = int(cur.fetchone()["n"])
+            cur.execute("SELECT COUNT(*) AS n FROM glympho_dw.hecho_limpieza_cerebral_alps")
+            alps_cnt = int(cur.fetchone()["n"])
+    return {
+        "status": "ok",
+        "database": "postgresql",
+        "version": "2.0.0",
+        "participantes": parts,
+        "evaluaciones_psqi": psqi_cnt,
+        "mediciones_alps": alps_cnt,
+    }

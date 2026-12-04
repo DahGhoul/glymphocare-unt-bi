@@ -1,55 +1,43 @@
 import React, { useEffect, useState } from 'react';
-import { AlertTriangle, Sparkles } from 'lucide-react';
+import type { EChartsOption } from 'echarts';
+import { Sparkles, AlertTriangle, CheckCircle2 } from 'lucide-react';
 import { EChartBox } from '../components/EChartBox';
 import { FilterBar } from '../components/FilterBar';
 import { KpiCard } from '../components/KpiCard';
 import { useFilters } from '../context/FilterContext';
 import { apiFetch, filtersToQuery } from '../services/api';
-import type { AiInterpretation, RuleAlert } from '../types/glympho';
+import type { AiInterpretation } from '../types/glympho';
 
-interface ExecutiveResponse {
-  n_participantes: number;
-  n_noches: number;
-  kpis: {
-    PSQI: number | null;
-    ESS: number | null;
-    SE: number | null;
-    SOL: number | null;
-    WASO: number | null;
-    TST: number | null;
-    PCT_N3: number | null;
-    DESPERTARES: number | null;
-    pct_malos_dormidores: number;
-    buenos_dormidores: number;
-    malos_dormidores: number;
-    indice_glinfatico: number | null;
-  };
-  trend_nights: { fecha: string; se_pct: number; pct_n3: number; tst_h: number }[];
-  distribution: { name: string; value: number }[];
-  heatmap: { facultad: string; dia_num: number; dia: string; pct_n3: number; tst_min: number }[];
-  alerts: RuleAlert[];
-}
+const SEMAFORO_MAP: Record<string, { status: 'good' | 'warn' | 'bad' | 'neutral'; label: string }> = {
+  verde: { status: 'good', label: 'Verde · Óptimo' },
+  amarillo: { status: 'warn', label: 'Amarillo · Alerta' },
+  rojo: { status: 'bad', label: 'Rojo · Crítico' },
+  neutral: { status: 'neutral', label: 'Sin muestra' },
+};
 
 export const ExecutiveDashboardPage: React.FC = () => {
   const { filters } = useFilters();
-  const [data, setData] = useState<ExecutiveResponse | null>(null);
+  const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [ai, setAi] = useState<AiInterpretation | null>(null);
   const [aiBusy, setAiBusy] = useState(false);
 
   useEffect(() => {
     setLoading(true);
-    apiFetch<ExecutiveResponse>(`/api/dashboard/executive${filtersToQuery(filters)}`)
-      .then(setData)
+    apiFetch(`/api/dashboard/executive${filtersToQuery(filters)}`)
+      .then((res) => setData(res))
       .finally(() => setLoading(false));
   }, [filters]);
 
-  const handleCohortAi = async () => {
+  const handleInterpretCohort = async () => {
     setAiBusy(true);
     try {
       const res = await apiFetch<AiInterpretation>('/api/ai/interpret', {
         method: 'POST',
-        body: JSON.stringify({ scope: 'cohort' }),
+        body: JSON.stringify({
+          scope: 'cohort',
+          facultad: filters.facultad || null,
+        }),
       });
       setAi(res);
     } finally {
@@ -58,248 +46,269 @@ export const ExecutiveDashboardPage: React.FC = () => {
   };
 
   const k = data?.kpis;
-  const tstHours = k?.TST != null ? (k.TST / 60).toFixed(2) : '–';
+  const byFac: any[] = data?.by_facultad || [];
+  const timeline: any[] = data?.timeline || [];
 
-  const daysOrder = ['Lunes', 'Martes', 'Miercoles', 'Jueves', 'Viernes', 'Sabado', 'Domingo'];
-  const faculties = Array.from(new Set((data?.heatmap || []).map((h) => h.facultad)));
-  const heatData = (data?.heatmap || []).map((h) => [
-    daysOrder.indexOf(h.dia),
-    faculties.indexOf(h.facultad),
-    h.pct_n3,
-  ]);
+  const facultyChartOption: EChartsOption = {
+    tooltip: { trigger: 'axis' },
+    legend: { data: ['% Mala calidad (PSQI > 5)', 'Índice DTI-ALPS'], top: 0, textStyle: { fontSize: 11 } },
+    grid: { left: 45, right: 45, top: 36, bottom: 52 },
+    xAxis: {
+      type: 'category',
+      data: byFac.map((f) => f.facultad),
+      axisLabel: { fontSize: 11, interval: 0, rotate: 12 },
+    },
+    yAxis: [
+      { type: 'value', name: '% PSQI > 5', min: 0, max: 100, axisLabel: { fontSize: 11 } },
+      { type: 'value', name: 'DTI-ALPS', min: 1.0, max: 1.8, axisLabel: { fontSize: 11 } },
+    ],
+    series: [
+      {
+        name: '% Mala calidad (PSQI > 5)',
+        type: 'bar',
+        barMaxWidth: 34,
+        data: byFac.map((f) => f.tasa_mala_calidad_pct),
+        itemStyle: { color: '#0f766e', borderRadius: [3, 3, 0, 0] },
+      },
+      {
+        name: 'Índice DTI-ALPS',
+        type: 'line',
+        yAxisIndex: 1,
+        smooth: false,
+        symbolSize: 8,
+        data: byFac.map((f) => f.alps_promedio),
+        itemStyle: { color: '#3b4990' },
+        lineStyle: { width: 2.5, color: '#3b4990' },
+      },
+    ],
+  };
+
+  const timelineChartOption: EChartsOption = {
+    tooltip: { trigger: 'axis' },
+    legend: { data: ['PSQI promedio', 'DTI-ALPS promedio'], top: 0, textStyle: { fontSize: 11 } },
+    grid: { left: 42, right: 48, top: 36, bottom: 32 },
+    xAxis: { type: 'category', data: timeline.map((t) => t.periodo), axisLabel: { fontSize: 11 } },
+    yAxis: [
+      { type: 'value', name: 'PSQI (0-21)', min: 0, max: 14, axisLabel: { fontSize: 11 } },
+      { type: 'value', name: 'DTI-ALPS', min: 1.1, max: 1.75, axisLabel: { fontSize: 11 } },
+    ],
+    series: [
+      {
+        name: 'PSQI promedio',
+        type: 'line',
+        data: timeline.map((t) => t.psqi_promedio),
+        itemStyle: { color: '#b45309' },
+        lineStyle: { width: 2.5 },
+      },
+      {
+        name: 'DTI-ALPS promedio',
+        type: 'line',
+        yAxisIndex: 1,
+        data: timeline.map((t) => t.alps_promedio),
+        itemStyle: { color: '#0f766e' },
+        lineStyle: { width: 2.5 },
+      },
+    ],
+  };
 
   return (
     <div>
-      <div className="flex flex-wrap items-end justify-between gap-2 mb-4">
+      <div className="flex flex-wrap items-end justify-between gap-3 mb-3">
         <div>
-          <h1 className="text-[20px] font-bold text-[#14202b]">Dashboard Ejecutivo de Cohorte</h1>
+          <h1 className="text-[20px] font-bold text-[#14202b]">
+            Dashboard Ejecutivo · Calidad del Sueño (PSQI) y Limpieza Cerebral (DTI-ALPS)
+          </h1>
           <p className="text-[13px] text-[#5a6877]">
-            Síntesis integrada de percepción subjetiva (PSQI, ESS) y arquitectura nocturna objetiva.
+            Cohorte universitaria UNT en vivo desde Amazon RDS (glympho_dw · 4 hechos estrella, sin modelos predictivos).
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        {data && (
           <div className="text-[12px] font-mono-num text-[#5a6877] bg-white border border-[#dce2ea] rounded px-3 py-1.5">
-            Participantes: <strong className="text-[#14202b]">{data?.n_participantes ?? '–'}</strong> · Noches:{' '}
-            <strong className="text-[#14202b]">{data?.n_noches ?? '–'}</strong>
+            n = <strong>{data.n_participantes}</strong> estudiantes ·{' '}
+            <strong>{data.total_evaluaciones_psqi}</strong> PSQI ·{' '}
+            <strong>{data.total_mediciones_alps}</strong> DTI-ALPS
           </div>
-          <button
-            type="button"
-            onClick={handleCohortAi}
-            disabled={aiBusy}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-[#3b4990] hover:bg-[#313d7a] text-white text-[12.5px] font-semibold cursor-pointer disabled:opacity-60"
-          >
-            <Sparkles size={14} />
-            {aiBusy ? 'Analizando cohorte...' : 'Interpretar cohorte con IA'}
-          </button>
-        </div>
+        )}
       </div>
 
       <FilterBar />
 
-      {ai && (
-        <div className="bg-white border border-[#3b4990]/40 rounded-lg p-4 mb-4">
-          <div className="flex flex-wrap items-center justify-between gap-2 pb-2 mb-2.5 border-b border-[#eef2f6]">
-            <h3 className="text-[14px] font-bold text-[#14202b]">Interpretación Ejecutiva de Cohorte (IA Generativa)</h3>
-            <span className="text-[11px] font-mono-num px-2 py-0.5 rounded bg-[#eef2ff] text-[#3b4990]">
-              {ai.provider_used}
-            </span>
-          </div>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-[12.5px] text-[#334155]">
-            <div>
-              <strong className="text-[#14202b]">Resumen:</strong> {ai.resumen_ejecutivo}
-              <div className="mt-2"><strong className="text-[#14202b]">Componentes críticos:</strong> {ai.componentes_criticos}</div>
-            </div>
-            <div>
-              <strong className="text-[#14202b]">Limpieza glinfática (%N3):</strong> {ai.analisis_glinfatico_n3}
-              <ul className="list-disc pl-4 mt-1.5 space-y-0.5">
-                {ai.plan_accion.map((a, idx) => <li key={idx}>{a}</li>)}
-              </ul>
-            </div>
-          </div>
-          <p className="mt-2 text-[11px] text-[#5a6877]">{ai.aviso_no_clinico}</p>
-        </div>
-      )}
-
       {loading && !data ? (
-        <div className="bg-white border border-[#dce2ea] rounded-lg p-8 text-center text-[13px] text-[#5a6877]">
-          Consultando Data Mart en PostgreSQL...
+        <div className="p-8 text-center text-[13px] text-[#5a6877] bg-white border border-[#dce2ea] rounded-lg">
+          Consultando Data Mart estrella en Amazon RDS...
         </div>
-      ) : (
+      ) : k && (
         <>
-          <div className="grid grid-cols-2 lg:grid-cols-5 gap-3 mb-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 mb-4">
             <KpiCard
-              label="PSQI Promedio"
-              value={k?.PSQI?.toFixed(2)}
-              unit="/ 21"
-              thresholdLabel="Meta <= 5"
-              status={(k?.PSQI ?? 0) > 5 ? 'bad' : 'good'}
-              detail={`${k?.pct_malos_dormidores ?? 0}% clasificados como mal dormidor`}
-            />
-            <KpiCard
-              label="ESS Somnolencia"
-              value={k?.ESS?.toFixed(2)}
-              unit="/ 24"
-              thresholdLabel="Meta <= 10"
-              status={(k?.ESS ?? 0) > 10 ? 'warn' : 'good'}
-              detail="Escala de somnolencia diurna Epworth"
-            />
-            <KpiCard
-              label="Eficiencia (SE)"
-              value={k?.SE?.toFixed(1)}
+              label="KPI-01 · Mala Calidad (PSQI > 5)"
+              value={k.kpi_01.valor}
               unit="%"
-              thresholdLabel="Meta >= 85%"
-              status={(k?.SE ?? 0) >= 85 ? 'good' : 'warn'}
-              detail={`SOL ${k?.SOL?.toFixed(1) ?? '–'} min · WASO ${k?.WASO?.toFixed(1) ?? '–'} min`}
+              thresholdLabel={SEMAFORO_MAP[k.kpi_01.estado]?.label || 'KPI-01'}
+              status={SEMAFORO_MAP[k.kpi_01.estado]?.status || 'neutral'}
+              detail={k.kpi_01.detalle}
             />
             <KpiCard
-              label="Duración (TST)"
-              value={tstHours}
-              unit="h/noche"
-              thresholdLabel="Meta >= 7.0 h"
-              status={(k?.TST ?? 0) >= 420 ? 'good' : 'bad'}
-              detail={`Despertares prom.: ${k?.DESPERTARES?.toFixed(1) ?? '–'} / noche`}
+              label="KPI-02 · Evolución Favorable"
+              value={k.kpi_02.valor_psqi != null ? `${k.kpi_02.valor_psqi}% / ${k.kpi_02.valor_alps ?? '–'}%` : '–'}
+              thresholdLabel={SEMAFORO_MAP[k.kpi_02.estado]?.label || 'KPI-02'}
+              status={SEMAFORO_MAP[k.kpi_02.estado]?.status || 'neutral'}
+              detail={k.kpi_02.detalle}
             />
             <KpiCard
-              label="Sueño Profundo (%N3)"
-              value={k?.PCT_N3?.toFixed(1)}
+              label="KPI-03 · Brecha Glinfática"
+              value={k.kpi_03.valor}
+              unit={k.kpi_03.spearman_rho != null ? `ρ=${k.kpi_03.spearman_rho}` : ''}
+              thresholdLabel={SEMAFORO_MAP[k.kpi_03.estado]?.label || 'KPI-03'}
+              status={SEMAFORO_MAP[k.kpi_03.estado]?.status || 'neutral'}
+              detail={k.kpi_03.detalle}
+            />
+            <KpiCard
+              label="KPI-04 · ALPS Preservado (≥1.30)"
+              value={k.kpi_04.valor}
               unit="%"
-              thresholdLabel="Ventana glinfática"
-              status={(k?.PCT_N3 ?? 0) >= 15 ? 'neutral' : 'warn'}
-              detail={`Índice Glinfático derivado: ${k?.indice_glinfatico?.toFixed(3) ?? '–'}`}
+              thresholdLabel={SEMAFORO_MAP[k.kpi_04.estado]?.label || 'KPI-04'}
+              status={SEMAFORO_MAP[k.kpi_04.estado]?.status || 'neutral'}
+              detail={k.kpi_04.detalle}
+            />
+            <KpiCard
+              label="KPI-05 · Alertas Críticas"
+              value={k.kpi_05.valor}
+              unit="%"
+              thresholdLabel={SEMAFORO_MAP[k.kpi_05.estado]?.label || 'KPI-05'}
+              status={SEMAFORO_MAP[k.kpi_05.estado]?.status || 'neutral'}
+              detail={k.kpi_05.detalle}
             />
           </div>
 
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 mb-4">
-            <div className="lg:col-span-2">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 mb-4">
+            {byFac.length > 0 && (
               <EChartBox
-                title="Tendencia Diaria de Continuidad y Sueño Profundo"
-                subtitle="Evolución de Eficiencia del Sueño (SE %) y %N3 por noche registrada"
-                height={300}
-                provenance={`Fuente: glympho_dw.fact_sueno_noche · n = ${data?.n_noches ?? 0} noches`}
-                option={{
-                  tooltip: { trigger: 'axis' },
-                  legend: { data: ['Eficiencia SE (%)', 'Sueño Profundo (%N3)'], bottom: 0, textStyle: { fontSize: 12 } },
-                  grid: { left: 45, right: 45, top: 20, bottom: 45 },
-                  xAxis: {
-                    type: 'category',
-                    data: (data?.trend_nights || []).map((t) => t.fecha.slice(5)),
-                    axisLine: { lineStyle: { color: '#cbd5e1' } },
-                  },
-                  yAxis: [
-                    { type: 'value', name: 'SE %', min: 70, max: 100, splitLine: { lineStyle: { color: '#f1f5f9' } } },
-                    { type: 'value', name: '%N3', min: 8, max: 28, splitLine: { show: false } },
-                  ],
-                  series: [
-                    {
-                      name: 'Eficiencia SE (%)',
-                      type: 'line',
-                      smooth: true,
-                      data: (data?.trend_nights || []).map((t) => t.se_pct),
-                      itemStyle: { color: '#0f766e' },
-                      lineStyle: { width: 2 },
-                    },
-                    {
-                      name: 'Sueño Profundo (%N3)',
-                      type: 'line',
-                      yAxisIndex: 1,
-                      smooth: true,
-                      data: (data?.trend_nights || []).map((t) => t.pct_n3),
-                      itemStyle: { color: '#3b4990' },
-                      lineStyle: { width: 2 },
-                    },
-                  ],
-                }}
+                title="Comparativa por Facultad (PSQI > 5 vs. DTI-ALPS)"
+                subtitle="Corte dimensional de KPI-01 y KPI-04 entre facultades universitarias UNT."
+                option={facultyChartOption}
+                height={285}
+                provenance="Hechos: hecho_evaluacion_psqi + hecho_limpieza_cerebral_alps"
               />
-            </div>
+            )}
 
-            <EChartBox
-              title="Distribución de Calidad Subjetiva"
-              subtitle="Clasificación según último PSQI del período"
-              height={300}
-              provenance={`Fuente: glympho_dw.fact_cuestionario · n = ${data?.n_participantes ?? 0} estudiantes`}
-              option={{
-                tooltip: { trigger: 'item', formatter: '{b}: {c} ({d}%)' },
-                legend: { bottom: 0, textStyle: { fontSize: 12 } },
-                series: [
-                  {
-                    type: 'pie',
-                    radius: ['48%', '74%'],
-                    center: ['50%', '44%'],
-                    label: { show: false },
-                    color: ['#0f766e', '#b91c1c'],
-                    data: data?.distribution || [],
-                  },
-                ],
-              }}
-            />
+            {timeline.length > 0 && (
+              <EChartBox
+                title="Tendencia Longitudinal de Cohorte"
+                subtitle="Evolución periódica de PSQI global (0–21) y marcador subrogado DTI-ALPS."
+                option={timelineChartOption}
+                height={285}
+                provenance="Dimensión: dim_tiempo (Sep – Nov 2026)"
+              />
+            )}
           </div>
 
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-            <div className="lg:col-span-2">
-              <EChartBox
-                title="Mapa de Calor: %N3 por Facultad y Día de la Semana"
-                subtitle="Identifica qué días de la semana académica reducen la ventana de limpieza cerebral"
-                height={250}
-                provenance="Fuente: glympho_dw.fact_sueno_noche × dim_carrera × dim_tiempo"
-                option={{
-                  tooltip: {
-                    position: 'top',
-                    formatter: (p: unknown) => {
-                      const d = (p as { data: number[] }).data;
-                      return `${faculties[d[1]]} · ${daysOrder[d[0]]}: <b>${d[2]}% N3</b>`;
-                    },
-                  },
-                  grid: { top: 15, bottom: 35, left: 150, right: 20 },
-                  xAxis: { type: 'category', data: daysOrder.map((d) => d.slice(0, 3)), splitArea: { show: true } },
-                  yAxis: { type: 'category', data: faculties, splitArea: { show: true } },
-                  visualMap: {
-                    min: 12,
-                    max: 22,
-                    calculable: false,
-                    orient: 'horizontal',
-                    left: 'center',
-                    bottom: 0,
-                    inRange: { color: ['#fee2e2', '#e0f2fe', '#3b4990'] },
-                    show: false,
-                  },
-                  series: [
-                    {
-                      type: 'heatmap',
-                      data: heatData,
-                      label: { show: true, formatter: '{@[2]}%', fontSize: 11 },
-                    },
-                  ],
-                }}
-              />
-            </div>
-
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             <div className="bg-white border border-[#dce2ea] rounded-lg p-4">
-              <div className="flex items-center gap-2 mb-3">
-                <AlertTriangle size={16} className="text-[#b45309]" />
-                <h3 className="text-[14px] font-semibold text-[#14202b]">Alertas Activas de Cohorte</h3>
-              </div>
-              <div className="space-y-2.5 max-h-[225px] overflow-y-auto pr-1">
-                {(data?.alerts || []).length === 0 ? (
-                  <p className="text-[12px] text-[#15803d] bg-[#ecfdf5] p-3 rounded border border-[#bbf7d0]">
-                    Todos los indicadores agregados de la selección se mantienen dentro de meta.
+              <div className="flex items-center justify-between mb-3">
+                <div>
+                  <h2 className="text-[14px] font-semibold text-[#14202b]">
+                    Motor de Reglas Deterministas Activas
+                  </h2>
+                  <p className="text-[12px] text-[#5a6877]">
+                    Disparos reales if-then derivados de KPIs (sin aprendizaje automático).
                   </p>
-                ) : (
-                  data?.alerts.map((a) => (
-                    <div
-                      key={a.rule_id}
-                      className={`p-2.5 rounded border text-[12px] ${
-                        a.severidad === 'critico'
-                          ? 'bg-[#fef2f2] border-[#fecaca]'
-                          : 'bg-[#fffbeb] border-[#fde68a]'
-                      }`}
-                    >
-                      <div className="font-semibold text-[#14202b] flex items-center justify-between gap-2">
-                        <span>{a.titulo}</span>
-                        <span className="font-mono-num text-[11px]">{a.valor_actual}</span>
+                </div>
+              </div>
+              <div className="space-y-2">
+                {(data?.rules_summary || []).map((r: any) => (
+                  <div
+                    key={r.codigo_regla}
+                    className="flex items-start justify-between gap-3 p-2.5 rounded border border-[#eef2f6] bg-[#f8fafc]"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono-num text-[11px] font-semibold text-[#0f766e]">
+                          {r.codigo_regla}
+                        </span>
+                        <span className="text-[12.5px] font-semibold text-[#14202b]">
+                          {r.nombre_regla}
+                        </span>
                       </div>
-                      <p className="text-[#334155] mt-1 leading-snug">{a.texto_recomendacion}</p>
+                      <p className="text-[12px] text-[#5a6877] mt-0.5">{r.texto_recomendacion}</p>
                     </div>
-                  ))
+                    <div className="text-right shrink-0">
+                      <span
+                        className={`inline-block text-[10.5px] font-semibold px-2 py-0.5 rounded border ${
+                          r.severidad === 'Critica'
+                            ? 'bg-[#fef2f2] text-[#b91c1c] border-[#fecaca]'
+                            : r.severidad === 'Moderada'
+                            ? 'bg-[#fffbeb] text-[#b45309] border-[#fde68a]'
+                            : 'bg-[#eef2ff] text-[#3b4990] border-[#c7d2fe]'
+                        }`}
+                      >
+                        {r.severidad}
+                      </span>
+                      <div className="text-[11px] font-mono-num text-[#5a6877] mt-1">
+                        {r.disparos} casos
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="bg-white border border-[#dce2ea] rounded-lg p-4 flex flex-col justify-between">
+              <div>
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                  <div>
+                    <h2 className="text-[14px] font-semibold text-[#14202b]">
+                      Interpretación Acotada con Google Gemini
+                    </h2>
+                    <p className="text-[12px] text-[#5a6877]">
+                      Traduce únicamente los KPIs calculados y reglas activas (validada y persistida).
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={aiBusy}
+                    onClick={handleInterpretCohort}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-[#0f766e] hover:bg-[#0d625b] text-white text-[12.5px] font-semibold cursor-pointer disabled:opacity-60"
+                  >
+                    <Sparkles size={14} />
+                    {aiBusy ? 'Interpretando...' : 'Interpretar con Gemini'}
+                  </button>
+                </div>
+
+                {ai ? (
+                  <div className="space-y-2.5 text-[12.5px]">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono-num bg-[#f8fafc] border border-[#dce2ea] rounded px-2.5 py-1.5">
+                      <span>Motor: <strong>{ai.provider_used}</strong></span>
+                      <span className="inline-flex items-center gap-1 text-[#15803d] font-semibold">
+                        <CheckCircle2 size={13} /> {ai.estado_validacion}
+                      </span>
+                    </div>
+                    <p className="text-[#14202b] leading-relaxed">
+                      <strong>Resumen ejecutivo:</strong> {ai.resumen_ejecutivo}
+                    </p>
+                    <p className="text-[#334155] leading-relaxed">
+                      <strong>Componentes PSQI:</strong> {ai.componentes_psqi_criticos}
+                    </p>
+                    <p className="text-[#334155] leading-relaxed">
+                      <strong>Lectura DTI-ALPS:</strong> {ai.lectura_dti_alps}
+                    </p>
+                    <div>
+                      <strong className="text-[#14202b]">Plan de acción sugerido:</strong>
+                      <ul className="list-disc pl-5 mt-1 space-y-0.5 text-[#334155]">
+                        {ai.plan_accion.map((step, i) => (
+                          <li key={i}>{step}</li>
+                        ))}
+                      </ul>
+                    </div>
+                    <div className="flex items-start gap-1.5 p-2 rounded bg-[#fffbeb] border border-[#fde68a] text-[11px] text-[#92400e]">
+                      <AlertTriangle size={13} className="shrink-0 mt-0.5" />
+                      <span>{ai.aviso_no_clinico}</span>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="p-6 text-center text-[12.5px] text-[#5a6877] border border-dashed border-[#cbd5e1] rounded bg-[#f8fafc]">
+                    Haz clic en <strong>Interpretar con Gemini</strong> para generar un resumen ejecutivo validado sobre los filtros activos ({filters.facultad || 'toda la cohorte'}).
+                  </div>
                 )}
               </div>
             </div>

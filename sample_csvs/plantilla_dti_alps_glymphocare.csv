@@ -1,0 +1,2 @@
+﻿codigo_anonimo,fecha_resonancia,pipeline,roi_descripcion,param_adquisicion,dxx_proy,dxx_asoc,dyy_proy,dzz_asoc,indice_alps
+UNT-001,2026-11-22,FSL / TBSS + ROI manual,ROI Esferica 5mm (Fibras Proyeccion y Asociacion),MRI 3T DTI · b=1000 s/mm2 · 64 direcciones,0.7120,0.6980,0.4520,0.4480,1.5667

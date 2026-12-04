@@ -1,9 +1,9 @@
-"""Algoritmos clinicos validados para PSQI (Buysse et al., 1989), ESS y KPIs objetivos."""
+"""Algoritmos clinicos validados para PSQI (Buysse et al., 1989) e Indice DTI-ALPS (Taoka et al., 2017)."""
 
 from __future__ import annotations
 
 from datetime import time
-from typing import Dict
+from typing import Dict, Optional
 
 
 def parse_time(val: str | time) -> time:
@@ -33,6 +33,17 @@ def _recode_sum_0_to_6(total: int) -> int:
     if total <= 4:
         return 2
     return 3
+
+
+def classify_psqi_category(psqi_global: int) -> str:
+    """Clasificacion gradual en 4 categorias alineada al corte dicotomico > 5 de Buysse et al. (1989)."""
+    if psqi_global <= 5:
+        return "Buena calidad (0-5)"
+    if psqi_global <= 10:
+        return "Mala calidad leve/moderada (6-10)"
+    if psqi_global <= 15:
+        return "Bastante mala (11-15)"
+    return "Mala calidad severa (16-21)"
 
 
 def compute_psqi(
@@ -90,7 +101,7 @@ def compute_psqi(
     else:
         c4 = 3
 
-    # C5: Alteraciones del sueno (suma 5b..5j)
+    # C5: Alteraciones del sueno (suma oficial 5b..5j segun Buysse et al., 1989)
     c5_sum = sum(int(items[f"5{ch}"]) for ch in "bcdefghij")
     if c5_sum == 0:
         c5 = 0
@@ -108,7 +119,9 @@ def compute_psqi(
     c7 = _recode_sum_0_to_6(int(items["8"]) + int(items["9"]))
 
     psqi_global = c1 + c2 + c3 + c4 + c5 + c6 + c7
-    clasificacion = "Buen dormidor" if psqi_global <= 5 else "Mal dormidor"
+    es_mal = psqi_global > 5
+    clasificacion = "Mal dormidor" if es_mal else "Buen dormidor"
+    categoria = classify_psqi_category(psqi_global)
 
     return {
         "c1_calidad": c1,
@@ -119,53 +132,57 @@ def compute_psqi(
         "c6_medicacion": c6,
         "c7_disfuncion": c7,
         "psqi_global": psqi_global,
+        "es_mal_dormidor": es_mal,
         "clasificacion_psqi": clasificacion,
-        "eficiencia_habitual_pct": round(eff_pct, 2),
+        "categoria_psqi": categoria,
+        "eficiencia_habitual_pct": round(min(100.0, max(0.0, eff_pct)), 2),
         "horas_en_cama": tib_hours,
     }
 
 
-def compute_ess(situaciones: Dict[int, int] | list[int]) -> Dict[str, object]:
-    """Calcula Escala de Somnolencia de Epworth (0-24) y su categoria clinica."""
-    if isinstance(situaciones, list):
-        vals = [int(v) for v in situaciones]
-    else:
-        vals = [int(situaciones[i]) for i in range(1, 9)]
-
-    if len(vals) != 8 or any(v < 0 or v > 3 for v in vals):
-        raise ValueError("ESS requiere exactamente 8 situaciones con valores entre 0 y 3.")
-
-    total = sum(vals)
-    if total <= 10:
-        clasif = "Normal"
-    elif total <= 14:
-        clasif = "Somnolencia leve"
-    elif total <= 17:
-        clasif = "Somnolencia moderada"
-    else:
-        clasif = "Somnolencia severa"
-
-    return {"ess_total": total, "clasificacion_ess": clasif}
+def classify_alps(indice_alps: float) -> str:
+    if indice_alps >= 1.30:
+        return "Preservada (>= 1.30)"
+    if indice_alps >= 1.10:
+        return "Reducida / Limitrofe (1.10-1.29)"
+    return "Minima / Deterioro (< 1.10)"
 
 
-def compute_objective_kpis(
-    tib_min: float,
-    tst_min: float,
-    sol_min: float,
-    min_n3: float,
-) -> Dict[str, float]:
-    """Calcula WASO, SE (%), %N3 e Indice de Oportunidad Glinfatica (metrica derivada)."""
-    if tib_min <= 0 or tst_min <= 0:
-        raise ValueError("TIB y TST deben ser positivos.")
-    waso_min = round(max(0.0, tib_min - sol_min - tst_min), 2)
-    se_pct = round((tst_min / tib_min) * 100.0, 2)
-    pct_n3 = round((min_n3 / tst_min) * 100.0, 2)
-    # Metrica derivada complementaria (IG, escala 0.000 - 1.000)
-    ig_raw = (pct_n3 / 25.0) * (se_pct / 100.0) * min(1.0, 20.0 / max(sol_min, 10.0))
-    indice_glinfatico = round(max(0.0, min(1.0, ig_raw)), 3)
+def compute_dti_alps(
+    dxx_proy: float,
+    dxx_asoc: float,
+    dyy_proy: float,
+    dzz_asoc: float,
+    indice_reportado: Optional[float] = None,
+) -> Dict[str, object]:
+    """
+    Calcula y verifica el Indice DTI-ALPS (Taoka et al., 2017):
+      Indice ALPS = media(D_xx_proy, D_xx_asoc) / media(D_yy_proy, D_zz_asoc)
+    Marcador subrogado no invasivo de difusividad del agua perivascular (escala de razon continua).
+    """
+    vals = [float(dxx_proy), float(dxx_asoc), float(dyy_proy), float(dzz_asoc)]
+    if any(v <= 0 for v in vals):
+        raise ValueError("Todas las difusividades DTI (Dxx, Dyy, Dzz) deben ser positivas (> 0).")
+
+    dif_x = (vals[0] + vals[1]) / 2.0
+    dif_yz = (vals[2] + vals[3]) / 2.0
+    indice = round(dif_x / dif_yz, 4)
+
+    if indice < 0.5 or indice > 3.0:
+        raise ValueError(f"Indice DTI-ALPS calculado ({indice}) fuera de rango fisiologico esperado (0.5-3.0).")
+
+    if indice_reportado is not None:
+        rep = float(indice_reportado)
+        if abs(rep - indice) > 0.02:
+            raise ValueError(
+                f"Inconsistencia matematica DTI-ALPS: indice reportado ({rep:.4f}) difiere del cociente calculado ({indice:.4f})."
+            )
+
+    preservado = indice >= 1.30
     return {
-        "waso_min": waso_min,
-        "se_pct": se_pct,
-        "pct_n3": pct_n3,
-        "indice_glinfatico": indice_glinfatico,
+        "difusividad_perivascular_x": round(dif_x, 4),
+        "difusividad_referencia_yz": round(dif_yz, 4),
+        "indice_alps": indice,
+        "es_alps_preservado": preservado,
+        "clasificacion_alps": classify_alps(indice),
     }

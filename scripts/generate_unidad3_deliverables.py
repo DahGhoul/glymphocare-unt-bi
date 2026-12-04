@@ -1,17 +1,18 @@
 """
-Generador oficial de entregables UNIDAD3 para el Grupo G5 (GlymphoCare)
+Generador oficial de entregables UNIDAD3 para el Grupo G5 (GlymphoCare v2: PSQI + DTI-ALPS)
 siguiendo al milimetro las plantillas oficiales del docente:
 - UNIDAD3/Documento/INFORME_FINAL_UNIDAD3_G5_GlymphoCare.docx (SOLO Word)
-- UNIDAD3/Datos/* (SQL, ETL, seed, csv_wearables_ejemplo, backup_glymphocare_postgres.sql)
-- UNIDAD3/Software/* (01_INTEGRANTES, 02_MEMORIA_DESCRIPTIVA, 03_MANUAL_DE_USUARIO, 04_CODIGO_FUENTE + zip)
-- UNIDAD3/Videos/* (Guiones 10 min y 3 min)
+- UNIDAD3/Datos/* (SQL, ETL, seed, csv_dti_alps_ejemplo, backup_glymphocare_postgres.sql)
+- UNIDAD3/Software/* (02_MEMORIA_DESCRIPTIVA, 03_MANUAL_DE_USUARIO, 04_CODIGO_FUENTE + zip)
+  NOTA: Respeta y NO sobrescribe 01_INTEGRANTES_GlymphoCare.docx ya existente.
 """
 
 from __future__ import annotations
 
+import datetime as dt
+import decimal
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -27,8 +28,8 @@ from psycopg.rows import dict_row
 from docx import Document
 from docx.enum.table import WD_TABLE_ALIGNMENT
 from docx.enum.text import WD_ALIGN_PARAGRAPH
-from docx.oxml import OxmlElement, parse_xml
-from docx.oxml.ns import nsdecls, qn
+from docx.oxml import parse_xml
+from docx.oxml.ns import nsdecls
 from docx.shared import Cm, Inches, Pt, RGBColor
 
 GLYMPHO_ROOT = Path(__file__).resolve().parent.parent
@@ -49,8 +50,8 @@ INK_RGB = RGBColor(0x14, 0x20, 0x2B)
 MUTED_RGB = RGBColor(0x5A, 0x68, 0x77)
 
 SOFTWARE_TITLE = (
-    "GlymphoCare: Plataforma analítica web para la medición de la calidad del sueño "
-    "y del sueño profundo (%N3) en estudiantes universitarios"
+    "GlymphoCare: Plataforma analítica de Inteligencia de Negocios para la comparación "
+    "de la calidad del sueño (PSQI) y la limpieza cerebral (Índice DTI-ALPS) en estudiantes universitarios"
 )
 
 AUTHORS_FULL = [
@@ -147,7 +148,7 @@ def _add_table(doc: Document, headers: list[str], rows: list[list[str]]) -> None
         p = cell.paragraphs[0]
         r = p.add_run(h)
         r.bold = True
-        r.font.size = Pt(9.5)
+        r.font.size = Pt(9.2)
         r.font.color.rgb = RGBColor(255, 255, 255)
     for r_idx, row in enumerate(rows, start=1):
         for c_idx, val in enumerate(row):
@@ -156,12 +157,11 @@ def _add_table(doc: Document, headers: list[str], rows: list[list[str]]) -> None
                 _shade_cell(cell, ALT_HEX)
             p = cell.paragraphs[0]
             r = p.add_run(str(val))
-            r.font.size = Pt(9)
+            r.font.size = Pt(8.8)
     doc.add_paragraph().paragraph_format.space_after = Pt(3)
 
 
-def _render_code_card(code_text: str, out_path: Path, header_label: str = "Python / FastAPI / TypeScript") -> None:
-    """Renderiza un fragmento de codigo en tarjeta oscura estilo VS Code (igual a la plantilla)."""
+def _render_code_card(code_text: str, out_path: Path, header_label: str = "Python / FastAPI") -> None:
     lines = code_text.strip().splitlines()[:28]
     n_lines = max(6, len(lines))
     fig_h = max(2.2, 0.21 * n_lines + 0.45)
@@ -193,441 +193,418 @@ def _render_code_card(code_text: str, out_path: Path, header_label: str = "Pytho
     plt.close()
 
 
-def _generate_diagrams_and_charts(stats: dict) -> None:
-    ASSETS_DIR.mkdir(parents=True, exist_ok=True)
-
-    # 1. Diagrama de Arquitectura del Sistema (para Memoria Descriptiva e Informe)
-    fig, ax = plt.subplots(figsize=(10.2, 4.6), dpi=220)
-    ax.set_xlim(0, 10.2)
-    ax.set_ylim(0, 4.6)
-    ax.axis("off")
-
-    def node(x, y, w, h, title, sub, bg="#FFFFFF", border="#0F766E", title_c="#0F766E"):
-        ax.add_patch(mpatches.FancyBboxPatch((x, y), w, h, boxstyle="round,pad=0.06", ec=border, fc=bg, lw=1.4))
-        ax.text(x + w / 2, y + h * 0.63, title, color=title_c, fontsize=9.2, fontweight="bold", ha="center", va="center")
-        ax.text(x + w / 2, y + h * 0.28, sub, color="#334155", fontsize=7.6, ha="center", va="center")
-
-    node(0.3, 2.55, 2.1, 1.35, "Frontend SPA", "React 19 + TypeScript\nTailwind + Apache ECharts", bg="#F8FAFC", border="#0F766E")
-    node(3.1, 2.55, 2.2, 1.35, "Backend BI API", "FastAPI (Python 3.13)\nSciPy + ReportLab + JWT", bg="#F8FAFC", border="#0F766E")
-    node(6.1, 3.05, 2.0, 1.0, "Pipeline ETL", "Buysse PSQI + ESS\nValidación CSV + Upsert", bg="#EEF2FF", border="#3B4990", title_c="#3B4990")
-    node(6.1, 1.45, 3.7, 1.15, "Amazon RDS (PostgreSQL 16)", "Esquema OLTP (glympho_oltp · 13 tablas)\nData Mart Estrella (glympho_dw · 2 hechos)", bg="#ECFDF5", border="#0F766E")
-    node(3.1, 0.45, 2.2, 1.15, "Google Gemini API", "gemini-3-flash-preview\nSolo interpretación (sin ML)", bg="#EEF2FF", border="#3B4990", title_c="#3B4990")
-    node(0.3, 0.45, 2.1, 1.15, "Amazon EC2 / S3", "Nginx HTTPS + Docker\nRespaldo CSVs y PDFs", bg="#FFFBEB", border="#B45309", title_c="#B45309")
-
-    arrows = [
-        (2.4, 3.22, 3.1, 3.22),
-        (5.3, 3.5, 6.1, 3.5),
-        (5.3, 2.75, 6.1, 2.15),
-        (7.1, 3.05, 7.1, 2.6),
-        (4.2, 2.55, 4.2, 1.6),
-        (2.4, 1.0, 3.1, 2.7),
-    ]
-    for x1, y1, x2, y2 in arrows:
-        ax.annotate("", xy=(x2, y2), xytext=(x1, y1), arrowprops=dict(arrowstyle="->", color="#475569", lw=1.3))
-
-    plt.title("Arquitectura Tecnológica y Nube AWS — GlymphoCare (Grupo G5)", fontsize=11, fontweight="bold", color="#14202B", pad=6)
-    plt.tight_layout()
-    plt.savefig(ASSETS_DIR / "arch_glymphocare.png", dpi=220)
-    plt.close()
-
-    # 2. Diagrama del Esquema Estrella
-    fig, ax = plt.subplots(figsize=(10, 5.4), dpi=220)
-    ax.set_xlim(0, 10)
-    ax.set_ylim(0, 6)
-    ax.axis("off")
-
-    def draw_box(x, y, w, h, title, lines, header_col="#0F766E"):
-        ax.add_patch(mpatches.FancyBboxPatch((x, y), w, h, boxstyle="round,pad=0.04", ec="#94A3B8", fc="#FFFFFF", lw=1.2))
-        ax.add_patch(mpatches.FancyBboxPatch((x, y + h - 0.42), w, 0.42, boxstyle="round,pad=0.04", ec=header_col, fc=header_col, lw=1))
-        ax.text(x + w / 2, y + h - 0.21, title, color="white", fontsize=9, fontweight="bold", ha="center", va="center")
-        ax.text(x + 0.12, y + h - 0.55, "\n".join(lines), color="#14202B", fontsize=7.6, va="top", family="monospace")
-
-    draw_box(0.3, 3.8, 2.5, 1.8, "dim_tiempo", ["PK tiempo_key", "fecha, dia_semana", "es_fin_semana", "semana_anio, mes", "ciclo_academico"])
-    draw_box(7.2, 3.8, 2.5, 1.8, "dim_participante", ["PK participante_key", "codigo (UNT-XXX)", "edad, rango_edad", "sexo, ciclo"])
-    draw_box(0.3, 0.4, 2.5, 1.6, "dim_carrera", ["PK carrera_key", "carrera", "facultad"])
-    draw_box(7.2, 0.4, 2.5, 1.8, "dim_habito", ["PK habito_key", "uso_pantallas", "cafeina, ejercicio", "estres, regularidad"])
-
-    draw_box(3.45, 3.35, 3.1, 2.3, "fact_sueno_noche", ["PK sueno_noche_key", "FK tiempo/part/carr/hab", "tib_min, tst_min, sol_min", "waso_min, despertares", "min_n1, n2, n3, rem", "se_pct, pct_n3, ig"], header_col="#3B4990")
-    draw_box(3.45, 0.35, 3.1, 2.25, "fact_cuestionario", ["PK cuestionario_key", "FK tiempo/part/carr/hab", "c1_calidad .. c7_disf", "psqi_global (0-21)", "ess_total (0-24)", "clasif_psqi, clasif_ess"], header_col="#0F766E")
-
-    for (x1, y1, x2, y2) in [
-        (2.8, 4.7, 3.45, 4.7), (7.2, 4.7, 6.55, 4.7),
-        (2.8, 1.2, 3.45, 1.5), (7.2, 1.2, 6.55, 1.5),
-        (2.8, 4.2, 3.45, 2.1), (7.2, 4.2, 6.55, 2.1),
-        (2.8, 1.6, 3.45, 3.9), (7.2, 1.6, 6.55, 3.9),
-    ]:
-        ax.plot([x1, x2], [y1, y2], color="#64748B", lw=1.0, ls="--")
-
-    plt.title("Modelo Dimensional en Esquema Estrella — Data Mart glympho_dw", fontsize=11, fontweight="bold", color="#14202B", pad=8)
-    plt.tight_layout()
-    plt.savefig(ASSETS_DIR / "star_datamart.png", dpi=220)
-    plt.close()
-
-    # 3. Graficos reales de resultados
-    hab_rows = stats["hab_rows"]
-    labels = [f"{r['dimension_habito'][:14]}\n({r['nivel']})" for r in hab_rows]
-    n3_vals = [float(r["pct_n3"]) for r in hab_rows]
-    psqi_vals = [float(r["psqi_global"]) for r in hab_rows]
-
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(10.5, 4.1), dpi=220)
-    ax1.barh(labels, n3_vals, color=["#3B4990" if v >= 16 else "#94A3B8" for v in n3_vals])
-    ax1.set_title("Sueño Profundo (%N3) según Hábito (n=90)", fontsize=10, fontweight="bold")
-    ax1.set_xlabel("%N3 del Tiempo Total de Sueño")
-    ax1.axvline(15.0, color="#0F766E", ls="--", lw=1)
-
-    ax2.barh(labels, psqi_vals, color=["#B91C1C" if v > 5 else "#0F766E" for v in psqi_vals])
-    ax2.set_title("PSQI Global Promedio según Hábito (umbral <= 5)", fontsize=10, fontweight="bold")
-    ax2.set_xlabel("Puntaje PSQI (0-21)")
-    ax2.axvline(5.0, color="#B91C1C", ls="--", lw=1)
-    plt.tight_layout()
-    plt.savefig(ASSETS_DIR / "chart_habitos_n3.png", dpi=220)
-    plt.close()
-
-    fac_rows = stats["fac_rows"]
-    facs = [r["facultad"] for r in fac_rows]
-    buenos = [int(r["buenos"]) for r in fac_rows]
-    malos = [int(r["malos"]) for r in fac_rows]
-    fig, ax = plt.subplots(figsize=(7.5, 3.5), dpi=220)
-    x = range(len(facs))
-    ax.bar(x, buenos, width=0.35, label="Buen dormidor (PSQI <= 5)", color="#0F766E")
-    ax.bar([i + 0.36 for i in x], malos, width=0.35, label="Mal dormidor (PSQI > 5)", color="#B91C1C")
-    ax.set_xticks([i + 0.18 for i in x])
-    ax.set_xticklabels(facs, fontsize=9)
-    ax.set_ylabel("Estudiantes")
-    ax.set_title("Clasificación de Calidad del Sueño por Facultad UNT (n=90)", fontsize=10.5, fontweight="bold")
-    ax.legend(frameon=False, fontsize=8.5)
-    plt.tight_layout()
-    plt.savefig(ASSETS_DIR / "chart_cohorte_psqi.png", dpi=220)
-    plt.close()
-
-
 def _fetch_live_stats() -> dict:
     dsn = get_dsn()
     with psycopg.connect(dsn, row_factory=dict_row) as conn:
         with conn.cursor() as cur:
             cur.execute("""
-                WITH uc AS (
-                    SELECT DISTINCT ON (participante_key) participante_key, psqi_global, ess_total, clasificacion_psqi
-                    FROM glympho_dw.fact_cuestionario fc
-                    JOIN glympho_dw.dim_tiempo dt ON dt.tiempo_key = fc.tiempo_key
-                    ORDER BY participante_key, dt.fecha DESC
-                )
                 SELECT
-                    COUNT(DISTINCT uc.participante_key) AS n_part,
-                    COUNT(fsn.sueno_noche_key) AS n_noches,
-                    ROUND(AVG(uc.psqi_global)::numeric, 2) AS psqi,
-                    ROUND(AVG(uc.ess_total)::numeric, 2) AS ess,
-                    ROUND(100.0 * SUM(CASE WHEN uc.clasificacion_psqi='Mal dormidor' THEN 1 ELSE 0 END) / COUNT(*), 1) AS pct_malos,
-                    ROUND(AVG(fsn.se_pct)::numeric, 1) AS se,
-                    ROUND(AVG(fsn.sol_min)::numeric, 1) AS sol,
-                    ROUND(AVG(fsn.waso_min)::numeric, 1) AS waso,
-                    ROUND((AVG(fsn.tst_min)/60.0)::numeric, 2) AS tst_h,
-                    ROUND(AVG(fsn.pct_n3)::numeric, 1) AS pct_n3,
-                    ROUND(AVG(fsn.despertares)::numeric, 2) AS desp,
-                    ROUND(AVG(fsn.indice_glinfatico)::numeric, 3) AS ig
-                FROM uc JOIN glympho_dw.fact_sueno_noche fsn ON fsn.participante_key = uc.participante_key
+                    COUNT(DISTINCT dp.participante_key) AS n_part,
+                    COUNT(DISTINCT h.evaluacion_id_oltp) AS n_psqi,
+                    ROUND(AVG(h.puntaje_global_psqi)::numeric, 2) AS psqi_prom,
+                    ROUND(SUM(h.indicador_mal_dormidor)*100.0/NULLIF(SUM(h.cantidad_evaluaciones_psqi),0), 1) AS kpi01_mala,
+                    ROUND(SUM(h.indicador_evolucion_favorable_psqi)*100.0/NULLIF(COUNT(h.indicador_evolucion_favorable_psqi),0), 1) AS kpi02_psqi
+                FROM glympho_dw.dim_participante dp
+                JOIN glympho_dw.hecho_evaluacion_psqi h ON h.participante_key = dp.participante_key
             """)
-            summary = cur.fetchone()
+            s_psqi = cur.fetchone()
 
             cur.execute("""
-                WITH up AS (
-                    SELECT DISTINCT ON (fc.participante_key) fc.participante_key, fc.carrera_key, fc.clasificacion_psqi
-                    FROM glympho_dw.fact_cuestionario fc JOIN glympho_dw.dim_tiempo dt ON dt.tiempo_key = fc.tiempo_key
-                    ORDER BY fc.participante_key, dt.fecha DESC
+                SELECT
+                    COUNT(*) AS n_alps,
+                    ROUND(AVG(indice_dti_alps)::numeric, 4) AS alps_prom,
+                    ROUND(SUM(indicador_alps_preservado)*100.0/NULLIF(SUM(cantidad_mediciones_alps),0), 1) AS kpi04_pres,
+                    ROUND(SUM(indicador_evolucion_favorable_alps)*100.0/NULLIF(COUNT(indicador_evolucion_favorable_alps),0), 1) AS kpi02_alps
+                FROM glympho_dw.hecho_limpieza_cerebral_alps
+            """)
+            s_alps = cur.fetchone()
+
+            cur.execute("""
+                WITH ult_p AS (
+                    SELECT DISTINCT ON (h.participante_key) h.participante_key, h.puntaje_global_psqi, h.indicador_mal_dormidor
+                    FROM glympho_dw.hecho_evaluacion_psqi h
+                    JOIN glympho_dw.dim_tiempo dt ON dt.tiempo_key = h.tiempo_key
+                    ORDER BY h.participante_key, dt.fecha DESC
+                ),
+                ult_a AS (
+                    SELECT DISTINCT ON (a.participante_key) a.participante_key, a.indice_dti_alps
+                    FROM glympho_dw.hecho_limpieza_cerebral_alps a
+                    JOIN glympho_dw.dim_tiempo dt ON dt.tiempo_key = a.tiempo_key
+                    ORDER BY a.participante_key, dt.fecha DESC
                 )
-                SELECT dc.facultad,
-                    SUM(CASE WHEN up.clasificacion_psqi='Buen dormidor' THEN 1 ELSE 0 END) AS buenos,
-                    SUM(CASE WHEN up.clasificacion_psqi='Mal dormidor' THEN 1 ELSE 0 END) AS malos,
-                    COUNT(*) AS total
-                FROM up JOIN glympho_dw.dim_carrera dc ON dc.carrera_key = up.carrera_key
-                GROUP BY dc.facultad ORDER BY total DESC
+                SELECT
+                    ROUND(AVG(ua.indice_dti_alps) FILTER (WHERE up.indicador_mal_dormidor = 0)::numeric, 4) AS alps_buenos,
+                    ROUND(AVG(ua.indice_dti_alps) FILTER (WHERE up.indicador_mal_dormidor = 1)::numeric, 4) AS alps_malos,
+                    ROUND((AVG(ua.indice_dti_alps) FILTER (WHERE up.indicador_mal_dormidor = 0)
+                         - AVG(ua.indice_dti_alps) FILTER (WHERE up.indicador_mal_dormidor = 1))::numeric, 4) AS brecha_kpi03,
+                    ROUND(CORR(up.puntaje_global_psqi, ua.indice_dti_alps)::numeric, 4) AS pearson_r
+                FROM ult_p up JOIN ult_a ua ON ua.participante_key = up.participante_key
+            """)
+            s_kpi03 = cur.fetchone()
+
+            cur.execute("""
+                SELECT
+                    SUM(cantidad_recomendaciones) AS n_recs,
+                    SUM(cantidad_alertas_criticas) AS n_crit,
+                    ROUND(SUM(cantidad_alertas_criticas)*100.0/NULLIF(SUM(cantidad_recomendaciones),0), 1) AS kpi05_crit,
+                    SUM(cantidad_interpretaciones_validadas) AS n_ia_ok
+                FROM glympho_dw.hecho_recomendacion_ia
+            """)
+            s_rec = cur.fetchone()
+
+            cur.execute("""
+                SELECT dp.facultad,
+                    SUM(h.cantidad_evaluaciones_psqi) AS evals,
+                    SUM(CASE WHEN h.indicador_mal_dormidor = 0 THEN 1 ELSE 0 END) AS buenos,
+                    SUM(CASE WHEN h.indicador_mal_dormidor = 1 THEN 1 ELSE 0 END) AS malos,
+                    ROUND(SUM(h.indicador_mal_dormidor)*100.0/NULLIF(SUM(h.cantidad_evaluaciones_psqi),0), 1) AS pct_mala
+                FROM glympho_dw.hecho_evaluacion_psqi h
+                JOIN glympho_dw.dim_participante dp ON dp.participante_key = h.participante_key
+                GROUP BY dp.facultad ORDER BY pct_mala DESC
             """)
             fac_rows = cur.fetchall()
 
             cur.execute("""
-                WITH up AS (
-                    SELECT DISTINCT ON (fc.participante_key) fc.participante_key, fc.psqi_global
-                    FROM glympho_dw.fact_cuestionario fc JOIN glympho_dw.dim_tiempo dt ON dt.tiempo_key = fc.tiempo_key
-                    ORDER BY fc.participante_key, dt.fecha DESC
-                ),
-                rp AS (
-                    SELECT fsn.participante_key,
-                        MAX(dh.uso_pantallas) AS uso_pantallas, MAX(dh.cafeina) AS cafeina,
-                        MAX(dh.ejercicio) AS ejercicio, MAX(dh.estres) AS estres,
-                        AVG(fsn.sol_min) AS sol_min, AVG(fsn.waso_min) AS waso_min,
-                        AVG(fsn.tst_min) AS tst_min, AVG(fsn.min_n3) AS min_n3
-                    FROM glympho_dw.fact_sueno_noche fsn
-                    JOIN glympho_dw.dim_habito dh ON dh.habito_key = fsn.habito_key
-                    GROUP BY fsn.participante_key
-                )
-                SELECT 'Pantallas' AS dimension_habito, rp.uso_pantallas AS nivel, COUNT(*) AS n,
-                    ROUND(AVG(rp.sol_min)::numeric,1) AS sol, ROUND(AVG(rp.waso_min)::numeric,1) AS waso,
-                    ROUND(AVG(rp.tst_min)::numeric,1) AS tst,
-                    ROUND((AVG(rp.min_n3)/AVG(rp.tst_min)*100)::numeric,1) AS pct_n3,
-                    ROUND(AVG(up.psqi_global)::numeric,1) AS psqi_global
-                FROM rp JOIN up ON up.participante_key = rp.participante_key GROUP BY rp.uso_pantallas
-                UNION ALL
-                SELECT 'Cafeina', rp.cafeina, COUNT(*),
-                    ROUND(AVG(rp.sol_min)::numeric,1), ROUND(AVG(rp.waso_min)::numeric,1), ROUND(AVG(rp.tst_min)::numeric,1),
-                    ROUND((AVG(rp.min_n3)/AVG(rp.tst_min)*100)::numeric,1), ROUND(AVG(up.psqi_global)::numeric,1)
-                FROM rp JOIN up ON up.participante_key = rp.participante_key GROUP BY rp.cafeina
-                UNION ALL
-                SELECT 'Ejercicio', rp.ejercicio, COUNT(*),
-                    ROUND(AVG(rp.sol_min)::numeric,1), ROUND(AVG(rp.waso_min)::numeric,1), ROUND(AVG(rp.tst_min)::numeric,1),
-                    ROUND((AVG(rp.min_n3)/AVG(rp.tst_min)*100)::numeric,1), ROUND(AVG(up.psqi_global)::numeric,1)
-                FROM rp JOIN up ON up.participante_key = rp.participante_key GROUP BY rp.ejercicio
+                SELECT dcat.categoria_psqi, dcat.orden,
+                       COUNT(*) AS n,
+                       ROUND(AVG(a.indice_dti_alps)::numeric, 4) AS alps_prom
+                FROM glympho_dw.hecho_evaluacion_psqi h
+                JOIN glympho_dw.dim_categoria_psqi dcat ON dcat.categoria_psqi_key = h.categoria_psqi_key
+                JOIN glympho_dw.hecho_limpieza_cerebral_alps a ON a.participante_key = h.participante_key
+                GROUP BY dcat.categoria_psqi, dcat.orden
+                ORDER BY dcat.orden
             """)
-            hab_rows = cur.fetchall()
-    return {"summary": summary, "fac_rows": fac_rows, "hab_rows": hab_rows}
+            cat_alps = cur.fetchall()
+
+    return {
+        "psqi": s_psqi,
+        "alps": s_alps,
+        "kpi03": s_kpi03,
+        "rec": s_rec,
+        "fac_rows": fac_rows,
+        "cat_alps": cat_alps,
+    }
 
 
-# Especificacion unificada de pantallas para Manual de Usuario y Manual de Codigo Fuente (exacto indice compartido)
+def _generate_diagrams_and_charts(stats: dict) -> None:
+    ASSETS_DIR.mkdir(parents=True, exist_ok=True)
+
+    # 1. Arquitectura v2 (AWS + FastAPI + Reglas + Gemini Acotado)
+    fig, ax = plt.subplots(figsize=(10.2, 4.7), dpi=220)
+    ax.set_xlim(0, 10.2)
+    ax.set_ylim(0, 4.7)
+    ax.axis("off")
+
+    def node(x, y, w, h, title, sub, bg="#FFFFFF", border="#0F766E", title_c="#0F766E"):
+        ax.add_patch(mpatches.FancyBboxPatch((x, y), w, h, boxstyle="round,pad=0.06", ec=border, fc=bg, lw=1.4))
+        ax.text(x + w / 2, y + h * 0.65, title, color=title_c, fontsize=9.0, fontweight="bold", ha="center", va="center")
+        ax.text(x + w / 2, y + h * 0.28, sub, color="#334155", fontsize=7.5, ha="center", va="center")
+
+    node(0.25, 2.65, 2.15, 1.35, "Frontend SPA", "React 19 + TypeScript\nApache ECharts (7 vistas)", bg="#F8FAFC", border="#0F766E")
+    node(3.05, 2.65, 2.25, 1.35, "Backend FastAPI", "Motor Reglas Deterministas\nSciPy (Spearman) + PDF/CSV", bg="#F8FAFC", border="#0F766E")
+    node(6.05, 3.10, 2.15, 1.00, "ETL Idempotente", "PSQI (C1-C7) + DTI-ALPS\nDeltas Δ NULL-safe", bg="#EEF2FF", border="#3B4990", title_c="#3B4990")
+    node(6.05, 1.45, 3.85, 1.20, "Amazon RDS (PostgreSQL 16)", "glympho_oltp (13 tablas de dominio)\nglympho_dw (4 hechos estrella · 17 medidas)", bg="#ECFDF5", border="#0F766E")
+    node(3.05, 0.45, 2.25, 1.20, "Google Gemini Auditado", "gemini-3-flash-preview\nValidador anti-predicción (sin ML)", bg="#EEF2FF", border="#3B4990", title_c="#3B4990")
+    node(0.25, 0.45, 2.15, 1.20, "AWS S3 / Evidencia SQL", "Auditoría SQL READ-ONLY\nRespaldos CSV/PDF", bg="#FFFBEB", border="#B45309", title_c="#B45309")
+
+    for x1, y1, x2, y2 in [
+        (2.40, 3.32, 3.05, 3.32),
+        (5.30, 3.55, 6.05, 3.55),
+        (5.30, 2.85, 6.05, 2.20),
+        (7.10, 3.10, 7.10, 2.65),
+        (4.18, 2.65, 4.18, 1.65),
+        (2.40, 1.05, 3.05, 2.80),
+    ]:
+        ax.annotate("", xy=(x2, y2), xytext=(x1, y1), arrowprops=dict(arrowstyle="->", color="#475569", lw=1.3))
+
+    plt.title("Arquitectura Tecnológica v2 en AWS (PSQI + DTI-ALPS) — GlymphoCare G5", fontsize=10.8, fontweight="bold", color="#14202B", pad=6)
+    plt.tight_layout()
+    plt.savefig(ASSETS_DIR / "arch_glymphocare.png", dpi=220)
+    plt.close()
+
+    # 2. Diagrama del Modelo Dimensional (4 Estrellas + 7 Dimensiones)
+    fig, ax = plt.subplots(figsize=(10.5, 5.8), dpi=220)
+    ax.set_xlim(0, 10.5)
+    ax.set_ylim(0, 6.2)
+    ax.axis("off")
+
+    def draw_box(x, y, w, h, title, lines, header_col="#0F766E"):
+        ax.add_patch(mpatches.FancyBboxPatch((x, y), w, h, boxstyle="round,pad=0.04", ec="#94A3B8", fc="#FFFFFF", lw=1.1))
+        ax.add_patch(mpatches.FancyBboxPatch((x, y + h - 0.36), w, 0.36, boxstyle="round,pad=0.04", ec=header_col, fc=header_col, lw=1))
+        ax.text(x + w / 2, y + h - 0.18, title, color="white", fontsize=8.0, fontweight="bold", ha="center", va="center")
+        ax.text(x + 0.10, y + h - 0.45, "\n".join(lines), color="#14202B", fontsize=6.9, va="top", family="monospace")
+
+    # Dimensiones izquierda y derecha
+    draw_box(0.2, 4.4, 2.3, 1.45, "dim_tiempo", ["tiempo_key PK", "fecha, dia_semana", "mes, semestre, anio"], "#475569")
+    draw_box(0.2, 2.4, 2.3, 1.65, "dim_participante", ["participante_key PK", "codigo_anonimo", "sexo, edad, ciclo", "carrera, facultad"], "#475569")
+    draw_box(0.2, 0.4, 2.3, 1.50, "dim_categoria_psqi", ["categoria_psqi_key PK", "Buen/Mal dormidor", "4 niveles (0-21)"], "#475569")
+
+    draw_box(8.0, 4.5, 2.3, 1.35, "dim_componente_psqi", ["componente_psqi_key", "C1..C7, dominio"], "#475569")
+    draw_box(8.0, 2.8, 2.3, 1.35, "dim_neuroimagen_roi", ["neuroimagen_roi_key", "pipeline, ROI, param"], "#475569")
+    draw_box(8.0, 0.4, 2.3, 2.00, "dim_regla / dim_ia", ["regla_decision_key", "codigo, severidad", "estado_validacion", "modelo_llm, nivel"], "#475569")
+
+    # 4 Hechos en el centro
+    draw_box(3.05, 4.15, 2.25, 1.70, "hecho_evaluacion_psqi", ["puntaje_global_psqi", "indicador_mal_dormidor", "cantidad_evaluaciones", "delta_psqi_individual", "evol_favorable_psqi"], "#0F766E")
+    draw_box(5.50, 4.15, 2.25, 1.70, "hecho_detalle_comp", ["puntaje_comp (0-3)", "indicador_comp_alt", "(grano C1..C7)"], "#0F766E")
+    draw_box(3.05, 0.45, 2.25, 2.35, "hecho_limpieza_alps", ["dif_perivascular_x", "dif_referencia_yz", "indice_dti_alps", "ind_alps_preservado", "cantidad_mediciones", "delta_alps_individual", "evol_favorable_alps"], "#3B4990")
+    draw_box(5.50, 0.45, 2.25, 1.90, "hecho_recomendacion_ia", ["cant_recomendaciones", "cant_alertas_criticas", "cant_ia_validadas"], "#B45309")
+
+    for (x1, y1, x2, y2) in [
+        (2.50, 5.10, 3.05, 5.10), (2.50, 3.40, 3.05, 4.50), (2.50, 1.15, 3.05, 4.25),
+        (2.50, 3.10, 3.05, 1.80), (2.50, 4.70, 5.50, 4.70), (2.50, 3.25, 5.50, 1.50),
+        (8.00, 5.10, 7.75, 5.10), (8.00, 3.40, 5.30, 1.80), (8.00, 1.25, 7.75, 1.25),
+    ]:
+        ax.plot([x1, x2], [y1, y2], color="#64748B", lw=0.9, ls="--")
+
+    plt.title("Modelo Dimensional en 4 Esquemas Estrella (7 Dimensiones · 17 Medidas) — glympho_dw", fontsize=10.5, fontweight="bold", color="#14202B", pad=8)
+    plt.tight_layout()
+    plt.savefig(ASSETS_DIR / "star_datamart.png", dpi=220)
+    plt.close()
+
+    # 3. Grafico por Facultad
+    facs = [r["facultad"].replace(" y Ciencias de la Comunicación", "") for r in stats["fac_rows"]]
+    buenos = [int(r["buenos"]) for r in stats["fac_rows"]]
+    malos = [int(r["malos"]) for r in stats["fac_rows"]]
+    fig, ax = plt.subplots(figsize=(7.6, 3.6), dpi=220)
+    x = range(len(facs))
+    ax.bar(x, buenos, width=0.35, label="Buen dormidor (PSQI <= 5)", color="#0F766E")
+    ax.bar([i + 0.36 for i in x], malos, width=0.35, label="Mal dormidor (PSQI > 5)", color="#B45309")
+    ax.set_xticks([i + 0.18 for i in x])
+    ax.set_xticklabels(facs, fontsize=9)
+    ax.set_ylabel("Evaluaciones PSQI")
+    ax.set_title("KPI-01 · Clasificación de Calidad del Sueño por Facultad UNT", fontsize=10.2, fontweight="bold")
+    ax.legend(frameon=False, fontsize=8.5)
+    plt.tight_layout()
+    plt.savefig(ASSETS_DIR / "chart_cohorte_psqi.png", dpi=220)
+    plt.close()
+
+    # 4. Grafico ALPS por Categoria PSQI
+    cats = [r["categoria_psqi"] for r in stats["cat_alps"]]
+    alps_vals = [float(r["alps_prom"]) for r in stats["cat_alps"]]
+    fig, ax = plt.subplots(figsize=(7.6, 3.6), dpi=220)
+    ax.bar(cats, alps_vals, width=0.45, color=["#0F766E" if v >= 1.30 else "#B45309" for v in alps_vals])
+    ax.axhline(1.30, color="#3B4990", ls="--", lw=1.2, label="Umbral preservado (>= 1.30)")
+    ax.set_ylim(1.0, 1.75)
+    ax.set_ylabel("Índice DTI-ALPS Promedio")
+    ax.set_title("KPI-03 / KPI-04 · Índice DTI-ALPS según Categoría PSQI", fontsize=10.2, fontweight="bold")
+    ax.tick_params(axis="x", labelsize=8.2)
+    ax.legend(frameon=False, fontsize=8.5)
+    plt.tight_layout()
+    plt.savefig(ASSETS_DIR / "chart_psqi_alps.png", dpi=220)
+    plt.close()
+
+
 SCREEN_SPECS = [
     {
         "group": "A) PANTALLA DE LOGIN Y REGISTRO",
-        "title": "Pantalla de inicio de sesión",
+        "title": "Pantalla de inicio de sesión y registro anonimizado",
         "page": 3,
         "fig": "Figura 01",
         "shot": "01_login.png",
         "user_desc": (
-            "En esta pantalla se presenta la identidad institucional de GlymphoCare (Universidad Nacional de Trujillo) "
-            "junto con dos pestañas principales: 'Iniciar sesión' y 'Registro cohorte'. El usuario ingresa su correo "
-            "y contraseña registrados, o utiliza uno de los botones de acceso rápido de demostración por rol (Admin BI, "
-            "Analista, Investigador o Participante). Internamente, el sistema valida el hash bcrypt contra la tabla "
-            "glympho_oltp.usuario, verifica que la cuenta esté activa y emite un token JWT con expiración de 12 horas "
-            "que habilita únicamente las rutas autorizadas para su rol."
+            "Presenta la identidad institucional de GlymphoCare (Universidad Nacional de Trujillo) y permite ingresar "
+            "mediante credenciales o acceso rápido de demostración por rol (Admin BI, Analista, Investigador o "
+            "Participante), así como registrar nuevos estudiantes en la cohorte (incluyendo Facultad de Educación, "
+            "Ingeniería, Ciencias de la Salud y Ciencias Económicas) con aceptación obligatoria de consentimiento informado."
         ),
         "code_file": GLYMPHO_ROOT / "backend" / "app" / "routers" / "auth.py",
         "code_anchor": "def login(",
         "code_lines": 28,
         "code_desc": (
-            "Se muestra el endpoint POST /api/auth/login que valida credenciales contra glympho_oltp.usuario "
-            "mediante verify_password (bcrypt), verifica el estado activo de la cuenta y genera el token JWT "
-            "con el rol y código anonimizado del participante."
-        ),
-    },
-    {
-        "group": None,
-        "title": "Pantalla de registrar usuario (Cohorte UNT)",
-        "page": 4,
-        "fig": "Figura 02",
-        "shot": "02_registro.png",
-        "user_desc": (
-            "Dentro de la pestaña 'Registro cohorte', el estudiante universitario ingresa su nombre (anonimizado "
-            "automáticamente mediante código UNT-XXX), correo, contraseña, edad (16–65), sexo, ciclo académico, "
-            "facultad y carrera de la UNT. Como regla obligatoria de privacidad (RNF-04), debe marcar la casilla "
-            "de consentimiento informado voluntario; sin ella el sistema bloquea el registro. Al enviar, se crean "
-            "atómicamente el usuario, el registro en participante, el consentimiento firmado en consentimiento y "
-            "se redirige al módulo de Captura de Datos."
-        ),
-        "code_file": GLYMPHO_ROOT / "backend" / "app" / "routers" / "auth.py",
-        "code_anchor": "def register(",
-        "code_lines": 32,
-        "code_desc": (
-            "Se muestra la función register que exige consentimiento_aceptado=True, encripta la contraseña con "
-            "bcrypt, asigna automáticamente el código anonimizado UNT-XXX y registra usuario, participante y "
-            "consentimiento en Amazon RDS."
+            "Se muestra el endpoint POST /api/auth/login que verifica el hash bcrypt contra glympho_oltp.usuario, "
+            "asocia el código anonimizado participante_codigo (UNT-XXX) y emite el token JWT."
         ),
     },
     {
         "group": "B) USUARIOS CON ROL \"PARTICIPANTE\"",
-        "title": "Pantalla de Captura de Datos (Formulario PSQI/ESS)",
+        "title": "Pantalla de Evolución Individual Longitudinal (KPI-02) e IA",
+        "page": 4,
+        "fig": "Figura 02",
+        "shot": "05_participante_ia.png",
+        "user_desc": (
+            "Muestra el seguimiento individual del estudiante anonimizado: PSQI actual, delta longitudinal ΔPSQI, "
+            "Índice DTI-ALPS actual y ΔALPS. Incluye gráfico dual de evolución temporal, comparativa de los 7 "
+            "componentes C1–C7 (medición inicial vs. última), alertas disparadas por el motor de reglas deterministas "
+            "y el botón 'Generar lectura IA' con validación auditada y persistencia en interpretacion_gemini."
+        ),
+        "code_file": GLYMPHO_ROOT / "backend" / "app" / "services" / "llm_service.py",
+        "code_anchor": "def validate_ai_output(",
+        "code_lines": 28,
+        "code_desc": (
+            "Se muestra la función validate_ai_output que garantiza que las interpretaciones de Google Gemini no "
+            "emitan diagnósticos ni predicciones prohibidas ni contradigan las cifras calculadas antes de aprobarlas."
+        ),
+    },
+    {
+        "group": None,
+        "title": "Pantalla de Captura PSQI Digital (19 ítems)",
         "page": 5,
         "fig": "Figura 03",
-        "shot": "08_captura_wizard.png",
+        "shot": "06_captura_psqi.png",
         "user_desc": (
-            "Formulario multi-paso responsivo (optimizado móvil primero) organizado en 4 pasos con barra de progreso: "
-            "1) Consentimiento y fecha, 2) Hábitos de higiene del sueño (pantallas >1h/<=1h, cafeína, ejercicio, estrés "
-            "y regularidad), 3) Los 19 ítems del Índice de Calidad de Sueño de Pittsburgh (PSQI) y 4) Las 8 situaciones "
-            "de la Escala de Somnolencia de Epworth (ESS). Al enviar, el backend calcula en tiempo real C1–C7, PSQI "
-            "global y ESS mediante el algoritmo validado de Buysse et al. (1989) y dispara el ETL incremental hacia el Data Mart."
+            "Digitaliza los 19 ítems autoevaluados del Índice de Calidad del Sueño de Pittsburgh (Buysse et al., 1989). "
+            "Al enviar, el backend calcula automáticamente los 7 componentes C1–C7, asigna la clasificación dicotómica "
+            "(> 5) y de 4 niveles, evalúa las reglas deterministas e inserta los hechos en el Data Mart mediante ETL."
         ),
         "code_file": GLYMPHO_ROOT / "etl" / "psqi_calculator.py",
         "code_anchor": "def compute_psqi(",
-        "code_lines": 32,
+        "code_lines": 30,
         "code_desc": (
-            "Se muestra la función compute_psqi que implementa el algoritmo oficial de Buysse et al. (1989) "
-            "calculando los 7 componentes clínicos (C1–C7), manejando el cruce de medianoche en horas en cama y "
-            "clasificando automáticamente en Buen o Mal dormidor (umbral PSQI > 5)."
+            "Se muestra la implementación oficial de Buysse et al. (1989) que recodifica C1–C7, suma el puntaje global "
+            "(0–21) y genera la bandera uniforme es_mal_dormidor = (psqi_global > 5)."
         ),
     },
     {
         "group": None,
-        "title": "Pantalla de Carga CSV Wearable y Noche Manual",
+        "title": "Pantalla de Registro DTI-ALPS (MRI-DTI)",
         "page": 6,
         "fig": "Figura 04",
-        "shot": "09_captura_csv.png",
+        "shot": "07_captura_alps.png",
         "user_desc": (
-            "Permite descargar la plantilla CSV estándar de wearables o subir un archivo exportado con métricas "
-            "nocturnas (fecha, TIB, TST, SOL, despertares, N1, N2, N3, REM), además de registrar noches manualmente "
-            "con vista previa en vivo de WASO, SE (%) y %N3. Internamente, el validador ETL (RETL-02) rechaza filas "
-            "con fechas futuras, duplicadas, TST + SOL > TIB o suma de fases distinta de TST, registra la auditoría "
-            "en carga_archivo y actualiza fact_sueno_noche."
+            "Permite registrar mediciones de neuroimagen MRI-DTI seleccionando el pipeline (FSL / TBSS o alps "
+            "automatizado), la región de interés (ROI) y las difusividades Dxx_proy, Dxx_asoc, Dyy_proy y Dzz_asoc, "
+            "mostrando en vivo el cálculo verificado del Índice DTI-ALPS y su umbral de función preservada (>= 1.30)."
         ),
-        "code_file": GLYMPHO_ROOT / "etl" / "validators.py",
-        "code_anchor": "def validate_sleep_night_row(",
-        "code_lines": 30,
+        "code_file": GLYMPHO_ROOT / "etl" / "psqi_calculator.py",
+        "code_anchor": "def compute_dti_alps(",
+        "code_lines": 28,
         "code_desc": (
-            "Se muestra el validador de calidad de datos RETL-02 que verifica rangos fisiológicos no negativos, "
-            "coherencia TST + SOL <= TIB y consistencia de suma de fases N1+N2+N3+REM = TST antes de cargar al Data Mart."
+            "Se muestra compute_dti_alps, que calcula media(Dxx_proy, Dxx_asoc) / media(Dyy_proy, Dzz_asoc), "
+            "valida consistencia matemática y clasifica la función glinfática preservada (>= 1.30)."
         ),
     },
     {
         "group": None,
-        "title": "Pantalla de Perfil del Participante e Interpretación IA",
+        "title": "Pantalla de Carga Masiva CSV DTI-ALPS",
         "page": 7,
         "fig": "Figura 05",
-        "shot": "07_perfil_ia.png",
+        "shot": "08_captura_csv.png",
         "user_desc": (
-            "Muestra el expediente anonimizado del estudiante (código UNT-XXX, facultad, carrera, ciclo y hábitos), "
-            "sus KPIs individuales, la evolución longitudinal PSQI/ESS y las noches registradas. El motor de reglas "
-            "evalúa los umbrales configurados en base de datos para mostrar recomendaciones personalizadas. Además, "
-            "el botón 'Generar interpretación IA' envía únicamente los KPIs anonimizados a Google Gemini "
-            "(gemini-3-flash-preview) para redactar una lectura pedagógica sin diagnóstico clínico ni ML predictivo."
+            "Habilita la descarga de la plantilla CSV oficial de DTI-ALPS y la carga por lote desde pipelines de "
+            "procesamiento de neuroimagen. El validador ETL verifica rangos fisiológicos de difusividades y rechaza "
+            "inconsistencias matemáticas o fechas futuras antes de actualizar hecho_limpieza_cerebral_alps."
         ),
-        "code_file": GLYMPHO_ROOT / "backend" / "app" / "services" / "llm_service.py",
-        "code_anchor": "async def generate_ai_interpretation(",
+        "code_file": GLYMPHO_ROOT / "etl" / "validators.py",
+        "code_anchor": "def validate_dti_alps_row(",
         "code_lines": 30,
         "code_desc": (
-            "Se muestra el servicio de IA generativa que envía los KPIs anonimizados a Google Gemini API "
-            "(gemini-3-flash-preview) con respaldo automático y sintetizador determinista local, cumpliendo RF-10 y RNF-07."
+            "Se muestra validate_dti_alps_row (RETL-02), responsable de validar formato ISO, rangos de difusividades "
+            "DTI y consistencia algebraica del cociente DTI-ALPS en cada fila del CSV."
         ),
     },
     {
         "group": "C) USUARIOS CON ROL \"ANALISTA / INVESTIGADOR\"",
-        "title": "Pantalla de Dashboard Ejecutivo e IA de Cohorte",
+        "title": "Pantalla de Dashboard Ejecutivo (5 KPIs e IA)",
         "page": 8,
         "fig": "Figura 06",
-        "shot": "03_dashboard_ejecutivo.png",
+        "shot": "02_dashboard_ejecutivo.png",
         "user_desc": (
-            "Vista principal de Inteligencia de Negocios. Presenta la barra global de Segmentación BI (fechas, "
-            "facultad, carrera, ciclo y pantallas), las 5 tarjetas KPI de cabecera con semáforo de umbral, el botón "
-            "'Interpretar cohorte con IA' (síntesis ejecutiva con Google Gemini sobre los 90 estudiantes), la tendencia "
-            "diaria SE/%N3, la dona de buenos vs. malos dormidores, el mapa de calor por facultad/día y las alertas activas."
+            "Presenta los 5 KPIs oficiales de Inteligencia de Negocios con sus semáforos (KPI-01 Mala Calidad PSQI, "
+            "KPI-02 Evolución Favorable, KPI-03 Brecha Glinfática, KPI-04 ALPS Preservado y KPI-05 Alertas Críticas), "
+            "la barra de segmentación por fecha/día/facultad/escuela/pipeline, comparativa por facultad, tendencia "
+            "longitudinal y el módulo acotado 'Interpretar con Gemini'."
         ),
         "code_file": GLYMPHO_ROOT / "backend" / "app" / "routers" / "dashboard.py",
-        "code_anchor": "def executive_dashboard(",
+        "code_anchor": "def compute_executive_payload(",
         "code_lines": 30,
         "code_desc": (
-            "Se muestra el endpoint GET /api/dashboard/executive que consulta fact_cuestionario y fact_sueno_noche "
-            "en glympho_dw aplicando los filtros dinámicos y evaluando las reglas activas de recomendacion_regla."
+            "Se muestra compute_executive_payload, que consulta directamente las 4 tablas de hechos en glympho_dw "
+            "aplicando segmentación dimensional sin productos cartesianos ni entrenamiento predictivo."
         ),
     },
     {
         "group": None,
-        "title": "Pantalla de Calidad Subjetiva (PSQI y ESS)",
+        "title": "Pantalla de Calidad del Sueño y Desglose PSQI (C1–C7)",
         "page": 9,
         "fig": "Figura 07",
-        "shot": "04_calidad_psqi.png",
+        "shot": "03_calidad_psqi.png",
         "user_desc": (
-            "Profundiza en los 7 componentes del PSQI mediante un gráfico Radar (cohorte actual frente a referencia "
-            "óptima), un Boxplot comparativo de PSQI por facultad, la evolución mensual PSQI/ESS y la tabla Top 10 "
-            "de participantes con mayor alteración subjetiva con enlace directo hacia su perfil individual."
+            "Desagrega la escala ordinal del PSQI en sus 4 categorías graduales, el gráfico Radar de los 7 "
+            "componentes C1–C7 (junto con su porcentaje de alteración >= 2), el Boxplot comparativo entre facultades "
+            "y el Top 10 de estudiantes con mayor deterioro señalando exactamente qué componentes fallan."
         ),
         "code_file": GLYMPHO_ROOT / "backend" / "app" / "routers" / "dashboard.py",
-        "code_anchor": "def subjective_quality(",
-        "code_lines": 28,
+        "code_anchor": "def subjective_psqi_dashboard(",
+        "code_lines": 30,
         "code_desc": (
-            "Se muestra la consulta analítica de /api/dashboard/subjective que extrae el último cuestionario por "
-            "participante, calcula el vector de los 7 componentes C1–C7 para el Radar y genera cuartiles para el Boxplot."
+            "Se muestra el endpoint /api/dashboard/psqi que lee hecho_detalle_componente_psqi en su grano puro C1–C7 "
+            "evitando duplicar totales globales y calculando las distribuciones por facultad."
         ),
     },
     {
         "group": None,
-        "title": "Pantalla de Limpieza Cerebral (%N3) y Simulador de Horarios",
+        "title": "Pantalla de Limpieza Cerebral (DTI-ALPS) y Verificador",
         "page": 10,
         "fig": "Figura 08",
-        "shot": "05_limpieza_cerebral.png",
+        "shot": "04_limpieza_cerebral.png",
         "user_desc": (
-            "Conecta el marco neurocientífico de Xie et al. (2013) con los datos reales: muestra %N3, el Índice "
-            "Glinfático (IG) derivado, la arquitectura promedio por fases (N1, N2, N3, REM), el gráfico de dispersión "
-            "%N3 vs PSQI con regresión lineal real (r, R², p-valor), el cuadrante Percepción vs. Realidad y el "
-            "Simulador empírico de Higiene del Sueño y Horario de Descanso que alerta sobre deuda cognitiva semanal."
-        ),
-        "code_file": GLYMPHO_ROOT / "backend" / "app" / "routers" / "dashboard.py",
-        "code_anchor": "def simulate_habits(",
-        "code_lines": 30,
-        "code_desc": (
-            "Se muestra el endpoint POST /api/dashboard/simulate-habits que calcula deltas empíricos por grupo de "
-            "hábito directamente desde glympho_dw (sin modelos ML) y determina la hora exacta para apagar pantallas y acostarse."
-        ),
-    },
-    {
-        "group": None,
-        "title": "Pantalla de Hábitos y Correlaciones",
-        "page": 11,
-        "fig": "Figura 09",
-        "shot": "06_habitos.png",
-        "user_desc": (
-            "Calcula en vivo mediante scipy.stats la matriz de correlación de Pearson entre los hábitos (pantallas, "
-            "cafeína, ejercicio, estrés, regularidad) y los KPIs del sueño, acompañada de comparativos por grupo y "
-            "el panel de Hallazgos Estadísticos Automáticos (RF-07) con pruebas t de Welch y etiquetas de significancia p."
+            "Declara explícitamente la limitación conceptual del DTI-ALPS como marcador subrogado no invasivo y "
+            "muestra el cruce drill-across 1 a 1 PSQI vs. DTI-ALPS con correlación de Spearman rho, brecha KPI-03, "
+            "d de Cohen, percentil P25, desempeño por pipeline DTI y el Verificador Matemático de la fórmula DTI-ALPS."
         ),
         "code_file": GLYMPHO_ROOT / "backend" / "app" / "services" / "stats_service.py",
-        "code_anchor": "def compute_habit_correlations_and_findings(",
+        "code_anchor": "def compute_psqi_alps_association(",
         "code_lines": 30,
         "code_desc": (
-            "Se muestra la función estadística en SciPy que calcula los coeficientes r de Pearson y las pruebas t de "
-            "Welch para redactar automáticamente los hallazgos estadísticos con su p-valor real."
+            "Se muestra la función estadística descriptiva en SciPy que calcula Spearman rho, Pearson r, d de Cohen "
+            "y percentil P25 de referencia sobre los pares emparejados 1 a 1 PSQI–ALPS."
         ),
     },
     {
         "group": None,
-        "title": "Pantalla de Reportes Oficiales y Exportación (PDF/CSV)",
-        "page": 12,
-        "fig": "Figura 10",
-        "shot": "10_reportes_oficiales.png",
+        "title": "Pantalla de Reportes Oficiales y Exportación PDF/CSV",
+        "page": 11,
+        "fig": "Figura 09",
+        "shot": "09_reportes_oficiales.png",
         "user_desc": (
-            "Presenta los 3 reportes tabulares clínicos conectados al Data Mart: 1) Resumen de Cohorte (RR-03), "
-            "2) Indicadores por Día de la Semana y 3) Hábitos vs. Indicadores (RR-06), resaltando en rojo los "
-            "valores fuera de umbral. Permite exportar en un clic a PDF institucional (ReportLab) o CSV y guarda "
-            "la trazabilidad de cada emisión en reporte_generado."
+            "Agrupa los 3 reportes tabulares oficiales del nuevo modelo BI: 1) Comparativa por Facultad y Escuela "
+            "(KPI-01 y KPI-04), 2) Evolución Individual Longitudinal NULL-safe (KPI-02) y 3) Auditoría de Reglas "
+            "e IA (KPI-05), todos exportables a PDF institucional (ReportLab) y CSV con historial persistente."
         ),
         "code_file": GLYMPHO_ROOT / "backend" / "app" / "services" / "pdf_service.py",
         "code_anchor": "def export_report_pdf(",
         "code_lines": 28,
         "code_desc": (
-            "Se muestra el generador de PDF clínico con ReportLab que formatea encabezados institucionales, "
-            "subtotales ponderados, celdas rojas fuera de umbral y nota metodológica oficial."
+            "Se muestra el generador ReportLab que produce reportes institucionales horizontales con subtotales, "
+            "alertas fuera de umbral en rojo y notas metodológicas oficiales."
         ),
     },
     {
         "group": None,
-        "title": "Pantalla de Evidencia SQL en Vivo (Amazon RDS)",
-        "page": 13,
-        "fig": "Figura 11",
-        "shot": "11_evidencia_sql.png",
+        "title": "Pantalla de Evidencia SQL en Vivo contra Amazon RDS",
+        "page": 12,
+        "fig": "Figura 10",
+        "shot": "10_evidencia_sql.png",
         "user_desc": (
-            "Pestaña 4 del módulo de Reportes diseñada para auditoría académica en vivo: permite seleccionar "
-            "cualquiera de las 4 consultas SQL oficiales sobre glympho_dw, inspeccionar la sentencia SQL completa y "
-            "ejecutarla directamente contra Amazon RDS PostgreSQL 16 mostrando la tabla resultante y el tiempo de respuesta."
+            "Pestaña 4 del módulo de Reportes que permite seleccionar cualquiera de las 6 consultas SQL oficiales "
+            "(KPI-01..KPI-05 y C1–C7) o escribir consultas SELECT personalizadas en modo solo lectura para demostrar "
+            "en vivo la veracidad del Data Mart estrella en Amazon RDS con medición de latencia en milisegundos."
         ),
         "code_file": GLYMPHO_ROOT / "backend" / "app" / "routers" / "reports.py",
         "code_anchor": "def run_sql_evidence(",
         "code_lines": 28,
         "code_desc": (
-            "Se muestra el endpoint POST /api/reports/sql-evidence/run que ejecuta en modo solo-lectura las "
-            "consultas oficiales whitelisteadas contra Amazon RDS y devuelve columnas, filas y latencia en ms."
+            "Se muestra POST /api/reports/sql-evidence/run con validación estricta de lectura (_validate_readonly_sql "
+            "y SET LOCAL TRANSACTION READ ONLY) ejecutando consultas en vivo sobre Amazon RDS."
         ),
     },
     {
         "group": "D) USUARIOS CON ROL \"ADMINISTRADOR\"",
-        "title": "Pantalla de Administración, Reglas, ETL y Clave IA",
-        "page": 14,
-        "fig": "Figura 12",
-        "shot": "12_admin_etl.png",
+        "title": "Pantalla de Reglas Deterministas, Auditoría IA y ETL",
+        "page": 13,
+        "fig": "Figura 11",
+        "shot": "11_admin_etl.png",
         "user_desc": (
-            "Módulo exclusivo para el rol 'admin' (protegido por RBAC HTTP 403). Permite configurar dinámicamente "
-            "la clave de Google Gemini, crear o eliminar umbrales de alerta en recomendacion_regla (RNF-06), "
-            "cambiar roles de usuarios, ejecutar el proceso ETL bajo demanda con un clic y auditar el historial "
-            "de ejecuciones en glympho_dw.etl_ejecucion_log."
+            "Exclusiva para el rol 'admin'. Permite activar, crear o eliminar reglas deterministas en regla_decision, "
+            "inspeccionar la bitácora auditada de Gemini (interpretacion_gemini con estado APROBADA/RECHAZADA), "
+            "disparar manualmente el pipeline ETL hacia glympho_dw, gestionar roles RBAC y configurar la API key."
         ),
         "code_file": GLYMPHO_ROOT / "backend" / "app" / "routers" / "admin.py",
         "code_anchor": "def create_rule(",
         "code_lines": 28,
         "code_desc": (
-            "Se muestra el controlador administrativo protegido con require_roles(['admin']) para gestionar reglas "
-            "de umbrales configurables en base de datos y disparar el pipeline ETL manualmente."
+            "Se muestra el endpoint administrativo protegido por RBAC para crear reglas dinámicas en regla_decision "
+            "sin necesidad de modificar el código fuente."
         ),
     },
 ]
@@ -647,36 +624,16 @@ def _add_index_entry(doc: Document, text: str, page_num: int, is_group: bool = F
     p = doc.add_paragraph()
     p.paragraph_format.space_after = Pt(2.5 if is_group else 1.5)
     p.paragraph_format.space_before = Pt(6 if is_group else 0)
-    dots = "." * max(4, 76 - len(text))
+    dots = "." * max(4, 74 - len(text))
     r1 = p.add_run(f"{text} {dots} {page_num:02d}")
     r1.bold = is_group
     r1.font.size = Pt(10.5 if is_group else 10)
     r1.font.name = "Calibri"
 
 
-def build_integrantes_doc() -> None:
-    sw_dir = UNIDAD3 / "Software"
-    sw_dir.mkdir(parents=True, exist_ok=True)
-    priv_file = GLYMPHO_ROOT / "scripts" / "integrantes_privado.json"
-    if priv_file.exists():
-        rows = json.loads(priv_file.read_text(encoding="utf-8"))
-    else:
-        rows = [[name, "[COMPLETAR]", "[COMPLETAR]", "[COMPLETAR]", "[COMPLETAR]@unitru.edu.pe"] for name in AUTHORS_FULL]
-
-    d1 = Document()
-    _configure_unt_header_footer(d1, first_page_blank=False)
-    _h1(d1, "INTEGRANTES")
-    _p(d1, f"<{SOFTWARE_TITLE}>", "Nombre de la aplicación\n")
-    _add_table(
-        d1,
-        ["AUTORES", "DNI", "FECHA NACIMIENTO", "DOMICILIO (agregar, DISTRITO, PROVINCIA)", "E_MAIL(@UNITRU)"],
-        rows,
-    )
-    d1.save(sw_dir / "01_INTEGRANTES_GlymphoCare.docx")
-
-
 def build_memoria_descriptiva_doc() -> None:
     sw_dir = UNIDAD3 / "Software"
+    sw_dir.mkdir(parents=True, exist_ok=True)
     d = Document()
     _configure_unt_header_footer(d, first_page_blank=False)
 
@@ -690,9 +647,8 @@ def build_memoria_descriptiva_doc() -> None:
     t2.alignment = WD_ALIGN_PARAGRAPH.CENTER
     t2.paragraph_format.space_after = Pt(12)
     r2 = t2.add_run(SOFTWARE_TITLE)
-    r2.font.size = Pt(12.5)
+    r2.font.size = Pt(12)
 
-    # Caja principal igual a la plantilla del docente
     tbl = d.add_table(rows=1, cols=1)
     tbl.style = "Table Grid"
     tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
@@ -715,42 +671,36 @@ def build_memoria_descriptiva_doc() -> None:
 
     add_c_p("1. Problema que resuelve:", bold_all=True, space=4)
     add_c_p(
-        "Entre los estudiantes universitarios es frecuente dormir pocas horas, mantener horarios irregulares y "
-        "exponerse a pantallas o cafeína en horas tardías. Estos hábitos deterioran la calidad del sueño y la "
-        "eficiencia neurocognitiva; sin embargo, rara vez se miden de forma estructurada. El estudiante percibe "
-        "que 'duerme mal', pero desconoce si el problema está en la latencia para conciliar el sueño (SOL), la "
-        "fragmentación nocturna (WASO), la duración efectiva (TST) o la proporción de sueño profundo N3."
+        "En estudiantes universitarios es frecuente presentar mala calidad del sueño, horarios irregulares y "
+        "deterioro específico en latencia o disfunción diurna. Aunque la evidencia neurocientífica demuestra la "
+        "relación entre la calidad subjetiva del sueño (PSQI) y la función glinfática medida mediante el Índice "
+        "DTI-ALPS (Xie et al., 2013; Taoka et al., 2017), las herramientas tradicionales carecen de desglose "
+        "psicométrico C1–C7, seguimiento longitudinal individual o trazabilidad determinista sin recurrir a modelos "
+        "predictivos especulativos."
     )
     add_c_p(
-        "Adicionalmente, la evidencia científica demuestra que la fase profunda NREM N3 es la ventana crítica en "
-        "la que el sistema glinfático elimina desechos metabólicos cerebrales como la beta-amiloide (Xie et al., "
-        "2013). Al encontrarse los cuestionarios subjetivos (PSQI, ESS) desconectados de los registros de wearables, "
-        "no existía una plataforma unificada que contraste percepción versus realidad objetiva para orientar "
-        "decisiones de higiene del sueño."
+        "GlymphoCare resuelve esta brecha operando como variable interviniente tecnológica (Plataforma BI en AWS): "
+        "digitaliza el PSQI (Variable Independiente), integra mediciones verificadas del marcador subrogado "
+        "DTI-ALPS (Variable Dependiente), calcula los 5 KPIs oficiales mediante SQL puro y ejecuta un motor "
+        "de reglas deterministas complementado con Google Gemini acotado y auditado."
     )
 
     add_c_p("2. Funcionalidad (Para qué sirve)", bold_all=True, space=4)
-    add_c_p(
-        "GlymphoCare centraliza la recolección, validación ETL, modelado dimensional e interpretación analítica de "
-        "la calidad del sueño universitario en una aplicación web accesible desde escritorio y móvil, abarcando "
-        "los siguientes módulos operativos:"
-    )
     for mod, desc in [
-        ("A) Acceso, Roles y Consentimiento: ", "Autenticación JWT con 4 roles (Participante, Investigador, Analista y Admin), registro universitario con código anonimizado UNT-XXX y aceptación obligatoria de consentimiento informado."),
-        ("B) Captura Multi-paso y Carga CSV (ETL): ", "Formulario móvil-amigable de PSQI (19 ítems), ESS (8 situaciones) y hábitos, más carga masiva CSV de wearables o ingreso manual con validación fisiológica automática e inserción en Data Mart."),
-        ("C) Dashboards Analíticos BI (Apache ECharts): ", "Dashboard Ejecutivo con filtros globales, Calidad Subjetiva (Radar C1–C7 y Boxplot), Limpieza Cerebral (%N3, Índice Glinfático, regresión lineal y Cuadrante Percepción vs. Realidad) y Hábitos & Correlaciones (Pearson + Welch t-test)."),
-        ("D) Simulador Empírico y Perfil Individual: ", "Proyección de impacto por cambio de hábitos sin ML predictivo, alerta de deuda cognitiva semanal y cálculo exacto de horarios de descanso."),
-        ("E) Reportes Oficiales, Evidencia SQL e IA: ", "Los 3 reportes clínicos tabulares exportables a PDF/CSV, consola en vivo de consultas SQL contra Amazon RDS e interpretación generativa con Google Gemini (sin diagnóstico clínico)."),
-        ("F) Administración y Auditoría ETL: ", "Configuración dinámica de umbrales en recomendacion_regla, gestión de usuarios, disparo manual del ETL y bitácora auditable."),
+        ("A) Autenticación RBAC y Registro Anonimizado: ", "4 roles (Participante, Investigador, Analista, Admin) con códigos UNT-XXX y consentimiento informado."),
+        ("B) Digitalización PSQI y Carga DTI-ALPS (FSL / alps): ", "Captura de los 19 ítems PSQI con cálculo C1–C7 en FastAPI, registro individual DTI-ALPS con verificación matemática del cociente y carga masiva CSV."),
+        ("C) Data Mart en 4 Esquemas Estrella (17 Medidas × 7 Dimensiones): ", "Hecho_Evaluacion_PSQI, Hecho_Detalle_Componente_PSQI, Hecho_Limpieza_Cerebral_ALPS y Hecho_Recomendacion_IA con deltas longitudinales NULL-safe."),
+        ("D) Tableros BI en Apache ECharts (Cero Power BI): ", "5 KPIs con semáforos, comparativa entre facultades, radar C1–C7, dispersión PSQI vs. DTI-ALPS (Spearman rho) y evolución longitudinal individual."),
+        ("E) Motor Determinista y Gemini Auditado: ", "Reglas if–then configurables desde la base de datos e interpretaciones en lenguaje natural validadas y persistidas en interpretacion_gemini."),
+        ("F) Reportes PDF/CSV y Evidencia SQL en Amazon RDS: ", "3 reportes oficiales exportables y consola SQL READ-ONLY en vivo."),
     ]:
         add_c_p(desc, bold_prefix=mod, space=3)
 
     add_c_p("3. Arquitectura del Software", bold_all=True, space=4)
     for sub, desc in [
-        ("A) Lenguajes de programación: ", "Python 3.13 (Backend FastAPI, ETL, SciPy, ReportLab), TypeScript / React 19 (Frontend SPA) y SQL (PostgreSQL 16 DDL/OLAP)."),
-        ("B) Base de datos y Nube (AWS): ", "Amazon RDS for PostgreSQL 16 alojando la base transaccional (glympho_oltp, 13 tablas) y el Data Mart en esquema estrella (glympho_dw, 4 dimensiones y 2 tablas de hechos), además de soporte para Amazon EC2 y S3."),
-        ("C) Backend e IA: ", "FastAPI REST API con autenticación JWT/bcrypt, motor de reglas configurables, SciPy para estadística en vivo e integración con Google Gemini API (gemini-3-flash-preview) solo para redacción interpretativa."),
-        ("D) Frontend: ", "Single Page Application en React + Vite + Tailwind CSS + Apache ECharts con diseño clínico-editorial responsive."),
+        ("A) Lenguajes: ", "Python 3.13 (FastAPI, ETL, SciPy, ReportLab), TypeScript / React 19 (SPA + Apache ECharts) y PostgreSQL 16."),
+        ("B) Base de Datos en AWS: ", "Amazon RDS for PostgreSQL 16 (us-east-2) alojando glympho_oltp (13 tablas de dominio) y glympho_dw (4 hechos estrella y 7 dimensiones)."),
+        ("C) IA Acotada: ", "Google Gemini API (gemini-3-flash-preview) con validador automático anti-predicción y anti-diagnóstico."),
     ]:
         add_c_p(desc, bold_prefix=sub, space=3)
 
@@ -766,22 +716,20 @@ def build_manual_usuario_doc() -> None:
     d = Document()
     _configure_unt_header_footer(d, first_page_blank=True)
 
-    # Pagina 1: Portada limpia igual al PDF del profe
     p_sp = d.add_paragraph()
     p_sp.paragraph_format.space_before = Pt(140)
     p_sp.alignment = WD_ALIGN_PARAGRAPH.CENTER
     rt = p_sp.add_run(SOFTWARE_TITLE)
-    rt.font.size = Pt(15)
+    rt.font.size = Pt(14.5)
 
     p_mu = d.add_paragraph()
     p_mu.paragraph_format.space_before = Pt(28)
     p_mu.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    rm = p_mu.add_run("MANUAL DE USUARIO")
+    rm = p_mu.add_run("MANUAL DE USUARIO (v2 · PSQI + DTI-ALPS)")
     rm.bold = True
-    rm.font.size = Pt(16)
+    rm.font.size = Pt(15)
     d.add_page_break()
 
-    # Pagina 2: INDICE GENERAL exacto
     p_idx = d.add_paragraph()
     p_idx.alignment = WD_ALIGN_PARAGRAPH.CENTER
     p_idx.paragraph_format.space_after = Pt(10)
@@ -792,16 +740,15 @@ def build_manual_usuario_doc() -> None:
 
     group_starts = {
         "A) PANTALLA DE LOGIN Y REGISTRO": 3,
-        "B) USUARIOS CON ROL \"PARTICIPANTE\"": 5,
+        "B) USUARIOS CON ROL \"PARTICIPANTE\"": 4,
         "C) USUARIOS CON ROL \"ANALISTA / INVESTIGADOR\"": 8,
-        "D) USUARIOS CON ROL \"ADMINISTRADOR\"": 14,
+        "D) USUARIOS CON ROL \"ADMINISTRADOR\"": 13,
     }
     for spec in SCREEN_SPECS:
         if spec["group"]:
             _add_index_entry(d, spec["group"], group_starts[spec["group"]], is_group=True)
         _add_index_entry(d, spec["title"], spec["page"], is_group=False)
 
-    # Paginas 3..14: una pagina por pantalla con descripcion + Figura NN + captura real
     for spec in SCREEN_SPECS:
         d.add_page_break()
         if spec["group"]:
@@ -833,7 +780,6 @@ def build_codigo_fuente_doc() -> None:
     d = Document()
     _configure_unt_header_footer(d, first_page_blank=True)
 
-    # Pagina 1: Portada limpia igual al PDF del profe
     p_sp = d.add_paragraph()
     p_sp.paragraph_format.space_before = Pt(140)
     p_sp.alignment = WD_ALIGN_PARAGRAPH.CENTER
@@ -845,10 +791,9 @@ def build_codigo_fuente_doc() -> None:
     p_sub.paragraph_format.space_before = Pt(24)
     p_sub.alignment = WD_ALIGN_PARAGRAPH.CENTER
     rs = p_sub.add_run(SOFTWARE_TITLE)
-    rs.font.size = Pt(14)
+    rs.font.size = Pt(13.5)
     d.add_page_break()
 
-    # Pagina 2: CONTENIDO GENERAL exactamente igual al Manual de Usuario
     p_idx = d.add_paragraph()
     p_idx.alignment = WD_ALIGN_PARAGRAPH.CENTER
     p_idx.paragraph_format.space_after = Pt(10)
@@ -858,16 +803,15 @@ def build_codigo_fuente_doc() -> None:
 
     group_starts = {
         "A) PANTALLA DE LOGIN Y REGISTRO": 3,
-        "B) USUARIOS CON ROL \"PARTICIPANTE\"": 5,
+        "B) USUARIOS CON ROL \"PARTICIPANTE\"": 4,
         "C) USUARIOS CON ROL \"ANALISTA / INVESTIGADOR\"": 8,
-        "D) USUARIOS CON ROL \"ADMINISTRADOR\"": 14,
+        "D) USUARIOS CON ROL \"ADMINISTRADOR\"": 13,
     }
     for spec in SCREEN_SPECS:
         if spec["group"]:
             _add_index_entry(d, spec["group"], group_starts[spec["group"]], is_group=True)
         _add_index_entry(d, spec["title"], spec["page"], is_group=False)
 
-    # Paginas 3..14: mismo formato de recuadro (pantalla + codigo en tema oscuro + fila Descripcion)
     for idx, spec in enumerate(SCREEN_SPECS, start=1):
         d.add_page_break()
         if spec["group"]:
@@ -921,8 +865,8 @@ def build_main_informe(stats: dict) -> Path:
     p_center("FACULTAD DE INGENIERÍA", 13, True, INK_RGB, 2)
     p_center("ESCUELA PROFESIONAL DE INGENIERÍA DE SISTEMAS", 12, True, TEAL_RGB, 22)
     p_center("INTELIGENCIA DE NEGOCIOS", 13, True, INK_RGB, 16)
-    p_center(SOFTWARE_TITLE, 16, True, TEAL_RGB, 10)
-    p_center("INFORME FINAL — UNIDAD III (BI, ANÁLISIS DE DATOS Y SALUD)", 12, True, MUTED_RGB, 22)
+    p_center(SOFTWARE_TITLE, 15.5, True, TEAL_RGB, 10)
+    p_center("INFORME FINAL — UNIDAD III (PSQI + DTI-ALPS EN AWS)", 12, True, MUTED_RGB, 22)
     p_center("DOCENTE:", 11, True, INK_RGB, 2)
     p_center("Dr. Ricardo Darío Mendoza Rivera", 11, False, INK_RGB, 16)
     p_center("INTEGRANTES (GRUPO G5):", 11, True, INK_RGB, 4)
@@ -931,72 +875,51 @@ def build_main_informe(stats: dict) -> Path:
     p_center("\nTRUJILLO – PERÚ\n2026", 11, True, INK_RGB, 4)
     doc.add_page_break()
 
-    s = stats["summary"]
-    _h1(doc, "1. Título y Delimitación del Proyecto")
-    _p(doc, f"{SOFTWARE_TITLE} (UNT, 2026).", "Título formal: ")
-    _p(doc, "Variable problema: Deterioro de la calidad del sueño y déficit de sueño profundo en estudiantes universitarios. Variable solución: Sistema BI GlymphoCare desplegado en AWS (Amazon RDS PostgreSQL 16) para monitorear higiene del sueño y proteger la ventana glinfática (%N3).")
+    sp = stats["psqi"]
+    sa = stats["alps"]
+    sk = stats["kpi03"]
+    sr = stats["rec"]
 
-    _h1(doc, "2. Realidad Problemática y Marco Científico")
-    _p(doc, "Entre estudiantes universitarios son frecuentes los horarios irregulares, la restricción de sueño (< 7 h) y la exposición nocturna a pantallas o cafeína. Aunque perciben que duermen mal, desconocen si falla la latencia (SOL), la fragmentación (WASO), la duración (TST) o el sueño profundo (%N3).")
-    _p(doc, "Según Xie et al. (2013, Science), el sueño profundo de ondas lentas (NREM N3) expande el espacio intersticial cerebral facilitando la limpieza glinfática de beta-amiloide. A su vez, el PSQI (Buysse et al., 1989) y el ESS (Johns, 1991) miden la calidad subjetiva y somnolencia diurna.")
-
-    _h1(doc, "3. Metodología y Objetivos")
-    _p(doc, "¿En qué medida la plataforma web analítica GlymphoCare permite medir, integrar y explicar la calidad del sueño y la oportunidad de limpieza cerebral (%N3) en estudiantes universitarios?", "Pregunta de investigación: ")
-    _add_table(doc, ["#", "Objetivo específico", "Entregable"], [
-        ["OE1", "Definir la base científica y los 8 KPIs oficiales con fórmulas y umbrales.", "Marco teórico + Ficha KPIs"],
-        ["OE2", "Diseñar la base transaccional OLTP (13 tablas) y Data Mart en esquema estrella.", "DDLs + Diagramas ER/Estrella"],
-        ["OE3", "Construir el ETL que calcula C1–C7 del PSQI, ESS y KPIs objetivos.", "etl/run_etl.py + pytest"],
-        ["OE4", "Desarrollar dashboards web responsive (cero Power BI/Tableau) con Apache ECharts.", "Frontend React + ECharts"],
-        ["OE5", "Generar los 3 reportes oficiales exportables (PDF/CSV), Evidencia SQL e IA interpretativa.", "Módulo Reportes + Gemini"],
-        ["OE6", "Desplegar y validar la base transaccional y Data Mart en Amazon RDS (AWS).", "Amazon RDS PostgreSQL 16"],
+    _h1(doc, "1. Delimitación Metodológica y Corrección de Variables")
+    _p(doc, f"{SOFTWARE_TITLE}.", "Título formal: ")
+    _add_table(doc, ["Rol Metodológico", "Variable", "Instrumento / Tecnología", "Escala y Clasificación"], [
+        ["Variable Independiente (VI)", "Calidad del Sueño", "PSQI (Buysse et al., 1989) · 19 ítems (C1–C7)", "Ordinal 0–21 · Corte > 5 (y 4 categorías graduales)"],
+        ["Variable Dependiente (VD)", "Limpieza Cerebral (Glinfática)", "Índice DTI-ALPS (MRI-DTI, Taoka et al., 2017)", "Razón continua · Preservado >= 1.30 (marcador subrogado)"],
+        ["Variable Interviniente", "Plataforma BI GlymphoCare", "Amazon RDS + FastAPI + Reglas + Gemini acotado", "Sin modelos predictivos ni diagnóstico médico"],
     ])
 
-    _h1(doc, "4. Ficha de los 8 KPIs Oficiales")
-    _add_table(doc, ["ID", "Indicador", "Fórmula / Regla", "Umbral", "Fuente"], [
-        ["RI-01", "PSQI Global (0–21)", "Suma de C1 a C7 (Buysse et al., 1989)", "> 5 = mala calidad", "Cuestionario PSQI"],
-        ["RI-02", "Componentes PSQI", "C1..C7 (escala 0–3 cada uno)", "0–3 por componente", "Cuestionario PSQI"],
-        ["RI-03", "ESS Epworth (0–24)", "Suma de 8 situaciones cotidianas (0–3)", "> 10 = somnolencia excesiva", "Cuestionario ESS"],
-        ["RI-04", "Eficiencia (SE)", "(TST / TIB) × 100", ">= 85%", "Wearable / Manual"],
-        ["RI-05", "Latencia (SOL)", "Minutos hasta primer registro de sueño", "<= 20 min (> 30 alterado)", "Wearable / Manual"],
-        ["RI-06", "WASO", "TIB − SOL − TST", "<= 40 min", "Calculado ETL"],
-        ["RI-07", "TST", "N1 + N2 + N3 + REM", ">= 7 h (420 min)", "Wearable / Manual"],
-        ["RI-08", "Despertares", "Conteo por noche", "Menor es mejor", "Wearable / Manual"],
-        ["RI-09", "%N3 (Glinfático)", "(Min N3 / TST) × 100", "Seguimiento propio (>= 15%)", "Calculado ETL"],
+    _h1(doc, "2. Hoja de Gestión y los 5 KPIs Oficiales (SQL Demostrables)")
+    _add_table(doc, ["KPI", "Nombre", "Fórmula BI (Columna en Hechos)", "Resultado Vivo (RDS)", "Semáforo"], [
+        ["KPI-01", "Tasa de mala calidad del sueño", "SUM(Mal_Dormidor) / SUM(Eval_PSQI) * 100", f"{sp['kpi01_mala']}%", "Verde <=30 | Ama 31-50 | Rojo >50"],
+        ["KPI-02", "Evolución individual favorable", "PSQI (Δ<0) y ALPS (Δ>0) NULL-safe", f"PSQI {sp['kpi02_psqi']}% | ALPS {sa['kpi02_alps']}%", "Verde >=70 | Ama 45-69 | Rojo <45"],
+        ["KPI-03", "Brecha deterioro glinfático", "AVG(ALPS | PSQI<=5) - AVG(ALPS | PSQI>5)", f"{sk['brecha_kpi03']} (r={sk['pearson_r']})", "Verde <0.05 | Ama 0.05-0.14 | Rojo >=0.15"],
+        ["KPI-04", "Función glinfática preservada", "SUM(ALPS>=1.30) / SUM(Med_ALPS) * 100", f"{sa['kpi04_pres']}% (x̄={sa['alps_prom']})", "Verde >=75 | Ama 50-74 | Rojo <50"],
+        ["KPI-05", "Tasa de alertas críticas", "SUM(Criticas) / SUM(Recomendaciones) * 100", f"{sr['kpi05_crit']}% ({sr['n_crit']}/{sr['n_recs']})", "Verde <=15 | Ama 16-30 | Rojo >30"],
     ])
 
-    _h1(doc, "5. Base Transaccional, Data Mart Estrella y Arquitectura AWS")
-    _p(doc, "La solución opera conectada a Amazon RDS for PostgreSQL 16 (us-east-2) con el esquema transaccional glympho_oltp (13 tablas) y el Data Mart dimensional glympho_dw (4 dimensiones y 2 hechos).")
-    doc.add_picture(str(ASSETS_DIR / "arch_glymphocare.png"), width=Inches(6.1))
-    doc.add_picture(str(ASSETS_DIR / "star_datamart.png"), width=Inches(6.1))
+    _h1(doc, "3. Arquitectura AWS, OLTP (13 Tablas) y Data Mart en 4 Estrellas")
+    _p(doc, "Desplegado sobre Amazon RDS for PostgreSQL 16 (us-east-2): 13 tablas transaccionales en glympho_oltp y 4 esquemas en estrella en glympho_dw (7 dimensiones y 17 medidas en grano puro).")
+    doc.add_picture(str(ASSETS_DIR / "arch_glymphocare.png"), width=Inches(6.0))
+    doc.add_picture(str(ASSETS_DIR / "star_datamart.png"), width=Inches(6.0))
 
-    _h1(doc, "6. Resultados Reales de la Cohorte Universitaria (Amazon RDS)")
-    _p(doc, f"Se analizaron {s['n_part']} estudiantes UNT con {s['n_noches']} registros en fact_sueno_noche y 240 evaluaciones en fact_cuestionario:")
-    _add_table(doc, ["Indicador", "Valor Cohorte", "Umbral", "Lectura"], [
-        ["PSQI Promedio", f"{s['psqi']} pts", "<= 5 pts", f"{s['pct_malos']}% malos dormidores"],
-        ["ESS Promedio", f"{s['ess']} pts", "<= 10 pts", "Somnolencia limítrofe"],
-        ["Eficiencia (SE)", f"{s['se']}%", ">= 85%", "En meta global"],
-        ["Latencia (SOL)", f"{s['sol']} min", "<= 20 min", "Elevada (> 20 min)"],
-        ["WASO Promedio", f"{s['waso']} min", "<= 40 min", "Dentro de meta"],
-        ["TST Promedio", f"{s['tst_h']} h/noche", ">= 7.0 h", "Déficit de sueño universitario"],
-        ["Sueño Profundo (%N3)", f"{s['pct_n3']}%", ">= 15% ref.", f"IG derivado: {s['ig']}"],
-    ])
-    doc.add_picture(str(ASSETS_DIR / "chart_cohorte_psqi.png"), width=Inches(5.5))
-    doc.add_picture(str(ASSETS_DIR / "chart_habitos_n3.png"), width=Inches(6.1))
+    _h1(doc, "4. Resultados Reales de la Cohorte Universitaria UNT (Amazon RDS)")
+    _p(doc, f"Cohorte integrada por {sp['n_part']} estudiantes UNT en 4 facultades (incluyendo Educación e Ingeniería), {sp['n_psqi']} evaluaciones PSQI y {sa['n_alps']} mediciones DTI-ALPS:")
+    doc.add_picture(str(ASSETS_DIR / "chart_cohorte_psqi.png"), width=Inches(5.6))
+    doc.add_picture(str(ASSETS_DIR / "chart_psqi_alps.png"), width=Inches(5.6))
 
-    _h1(doc, "7. Evidencia Visual de la Plataforma en Producción")
-    _p(doc, "Capturas reales del sistema ejecutándose en navegador conectado a Amazon RDS y Google Gemini (gemini-3-flash-preview):")
+    _h1(doc, "5. Evidencia Visual del Sistema Validado")
     for cap, img_name in [
-        ("Dashboard Ejecutivo con Interpretación IA de Cohorte:", "03_dashboard_ejecutivo.png"),
-        ("Limpieza Cerebral (%N3) y Simulador de Horarios:", "05_limpieza_cerebral.png"),
-        ("Evidencia SQL en Vivo contra Amazon RDS (glympho_dw):", "11_evidencia_sql.png"),
+        ("Dashboard Ejecutivo (5 KPIs, Facultades y Gemini Auditado):", "02_dashboard_ejecutivo.png"),
+        ("Asociación PSQI vs. DTI-ALPS y Verificador Matemático:", "04_limpieza_cerebral.png"),
+        ("Evidencia SQL en Vivo contra Amazon RDS (glympho_dw):", "10_evidencia_sql.png"),
     ]:
         _p(doc, cap, bold_prefix="• ")
         doc.add_picture(str(SHOTS_DIR / img_name), width=Inches(5.8))
 
-    _h1(doc, "8. Conclusiones y Referencias")
-    _p(doc, "1) La integración dimensional permite identificar con precisión que el déficit de TST (6.50 h) y la latencia elevada (23.3 min) explican el deterioro subjetivo universitario.")
-    _p(doc, "2) Las pruebas estadísticas en vivo muestran diferencias significativas (p < 0.01) asociadas a pantallas nocturnas, cafeína tardía y actividad física.")
-    _p(doc, "Referencias: Buysse et al. (1989), Psychiatry Research; Johns (1991), Sleep; Xie et al. (2013), Science.")
+    _h1(doc, "6. Referencias Principales")
+    _p(doc, "Buysse, D. J., et al. (1989). The Pittsburgh Sleep Quality Index. Psychiatry Research, 28(2), 193–213.")
+    _p(doc, "Taoka, T., et al. (2017). Evaluation of glymphatic system activity with diffusion MR (DTI-ALPS). Japanese Journal of Radiology, 35(4), 172–178.")
+    _p(doc, "Xie, L., Nedergaard, M., et al. (2013). Sleep drives metabolite clearance from the adult brain. Science, 342(6156), 373–377.")
 
     out_path = UNIDAD3 / "Documento" / "INFORME_FINAL_UNIDAD3_G5_GlymphoCare.docx"
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1004,8 +927,85 @@ def build_main_informe(stats: dict) -> Path:
     return out_path
 
 
+def _export_rds_backup_sql(out_path: Path) -> None:
+    """Genera backup SQL completo (DDLs + INSERTs desde Amazon RDS) sin requerir pg_dump local."""
+    dsn = get_dsn()
+    parts = [
+        "-- GlymphoCare v2 (PSQI + DTI-ALPS) PostgreSQL 16 Backup (Amazon RDS)\n",
+        f"-- Generado automaticamente el {dt.datetime.now().isoformat()}\n\n",
+        "DROP SCHEMA IF EXISTS glympho_dw CASCADE;\n",
+        "DROP SCHEMA IF EXISTS glympho_oltp CASCADE;\n\n",
+        (GLYMPHO_ROOT / "database" / "01_oltp_schema.sql").read_text(encoding="utf-8"),
+        "\n",
+        (GLYMPHO_ROOT / "database" / "02_datamart_star_schema.sql").read_text(encoding="utf-8"),
+        "\n",
+    ]
+
+    tables = [
+        "glympho_oltp.usuario",
+        "glympho_oltp.facultad",
+        "glympho_oltp.carrera",
+        "glympho_oltp.participante",
+        "glympho_oltp.consentimiento",
+        "glympho_oltp.componente_psqi",
+        "glympho_oltp.evaluacion_psqi",
+        "glympho_oltp.respuesta_psqi",
+        "glympho_oltp.puntaje_componente_psqi",
+        "glympho_oltp.protocolo_dti",
+        "glympho_oltp.carga_archivo",
+        "glympho_oltp.medicion_dti_alps",
+        "glympho_oltp.regla_decision",
+        "glympho_oltp.recomendacion_generada",
+        "glympho_oltp.interpretacion_gemini",
+        "glympho_oltp.reporte_generado",
+        "glympho_oltp.configuracion_sistema",
+        "glympho_dw.dim_tiempo",
+        "glympho_dw.dim_participante",
+        "glympho_dw.dim_categoria_psqi",
+        "glympho_dw.dim_componente_psqi",
+        "glympho_dw.dim_neuroimagen_roi",
+        "glympho_dw.dim_regla_decision",
+        "glympho_dw.dim_interpretacion_ia",
+        "glympho_dw.hecho_evaluacion_psqi",
+        "glympho_dw.hecho_detalle_componente_psqi",
+        "glympho_dw.hecho_limpieza_cerebral_alps",
+        "glympho_dw.hecho_recomendacion_ia",
+        "glympho_dw.etl_ejecucion_log",
+    ]
+
+    def sql_lit(val) -> str:
+        if val is None:
+            return "NULL"
+        if isinstance(val, bool):
+            return "TRUE" if val else "FALSE"
+        if isinstance(val, (int, float, decimal.Decimal)):
+            return str(val)
+        if isinstance(val, (dict, list)):
+            s = json.dumps(val, ensure_ascii=False).replace("'", "''")
+            return f"'{s}'::jsonb"
+        s = str(val).replace("'", "''")
+        return f"'{s}'"
+
+    with psycopg.connect(dsn) as conn:
+        with conn.cursor() as cur:
+            for tbl in tables:
+                cur.execute(f"SELECT * FROM {tbl}")
+                rows = cur.fetchall()
+                if not rows:
+                    continue
+                cols = [desc.name for desc in cur.description]
+                col_list = ", ".join(cols)
+                parts.append(f"\n-- Data for {tbl} ({len(rows)} rows)\n")
+                for row in rows:
+                    vals = ", ".join(sql_lit(v) for v in row)
+                    parts.append(f"INSERT INTO {tbl} ({col_list}) VALUES ({vals}) ON CONFLICT DO NOTHING;\n")
+
+    out_path.write_text("".join(parts), encoding="utf-8")
+
+
 def build_zip_and_datos() -> None:
     sw_dir = UNIDAD3 / "Software"
+    sw_dir.mkdir(parents=True, exist_ok=True)
     zip_path = sw_dir / "codigo_fuente_glymphocare.zip"
     exclude_dirs = {".venv", "node_modules", ".git", "__pycache__", ".pytest_cache", "dist", "_doc_assets"}
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
@@ -1020,6 +1020,16 @@ def build_zip_and_datos() -> None:
 
     datos_dir = UNIDAD3 / "Datos"
     datos_dir.mkdir(parents=True, exist_ok=True)
+    # Limpiar CSVs obsoletos de wearables v1 en UNIDAD3/Datos
+    for old_csv in (
+        "plantilla_wearable_glymphocare.csv",
+        "wearable_unt001_limpio_7noches.csv",
+        "wearable_validacion_mixta_demo.csv",
+    ):
+        p = datos_dir / old_csv
+        if p.exists():
+            p.unlink()
+
     for dest_name, src in [
         ("01_oltp_schema.sql", GLYMPHO_ROOT / "database" / "01_oltp_schema.sql"),
         ("02_datamart_star_schema.sql", GLYMPHO_ROOT / "database" / "02_datamart_star_schema.sql"),
@@ -1030,21 +1040,33 @@ def build_zip_and_datos() -> None:
     ]:
         shutil.copy2(src, datos_dir / dest_name)
 
+    for csv_f in (GLYMPHO_ROOT / "sample_csvs").glob("*.csv"):
+        shutil.copy2(csv_f, datos_dir / csv_f.name)
+
+    _export_rds_backup_sql(datos_dir / "backup_glymphocare_postgres.sql")
+
 
 def main() -> None:
     stats = _fetch_live_stats()
     _generate_diagrams_and_charts(stats)
     informe = build_main_informe(stats)
-    build_integrantes_doc()
+    # IMPORTANTE: NO tocar 01_INTEGRANTES_GlymphoCare.docx
     build_memoria_descriptiva_doc()
     build_manual_usuario_doc()
     build_codigo_fuente_doc()
     build_zip_and_datos()
-    print("Entregables UNIDAD3 estilo exacto del docente generados OK:")
+    print("Entregables UNIDAD3 v2 (PSQI + DTI-ALPS) generados OK (01_INTEGRANTES intacto):")
     print(" -", informe)
-    for fn in ["01_INTEGRANTES_GlymphoCare.docx", "02_MEMORIA_DESCRIPTIVA_GlymphoCare.docx", "03_MANUAL_DE_USUARIO_GlymphoCare.docx", "04_CODIGO_FUENTE_GlymphoCare.docx", "codigo_fuente_glymphocare.zip"]:
+    for fn in [
+        "01_INTEGRANTES_GlymphoCare.docx",
+        "02_MEMORIA_DESCRIPTIVA_GlymphoCare.docx",
+        "03_MANUAL_DE_USUARIO_GlymphoCare.docx",
+        "04_CODIGO_FUENTE_GlymphoCare.docx",
+        "codigo_fuente_glymphocare.zip",
+    ]:
         p = UNIDAD3 / "Software" / fn
-        print(f" - {p.name}: {p.stat().st_size} bytes")
+        if p.exists():
+            print(f" - {p.name}: {p.stat().st_size} bytes")
 
 
 if __name__ == "__main__":

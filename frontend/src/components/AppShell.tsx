@@ -3,10 +3,9 @@ import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import {
   Activity,
   BarChart3,
+  BrainCircuit,
   ClipboardEdit,
   FileSpreadsheet,
-  GitCompareArrows,
-  Layers,
   LogOut,
   Menu,
   Settings,
@@ -23,14 +22,13 @@ interface NavItem {
 }
 
 const NAV_ITEMS: NavItem[] = [
-  { to: '/', label: 'Dashboard Ejecutivo', icon: <BarChart3 size={17} strokeWidth={1.75} /> },
-  { to: '/calidad-psqi', label: 'Calidad Subjetiva (PSQI)', icon: <Activity size={17} strokeWidth={1.75} /> },
-  { to: '/limpieza-cerebral', label: 'Limpieza Cerebral (N3)', icon: <Layers size={17} strokeWidth={1.75} /> },
-  { to: '/habitos', label: 'Hábitos y Correlaciones', icon: <GitCompareArrows size={17} strokeWidth={1.75} /> },
-  { to: '/participantes', label: 'Perfil e Interpretación IA', icon: <UserCheck size={17} strokeWidth={1.75} /> },
-  { to: '/captura', label: 'Captura de Datos / CSV', icon: <ClipboardEdit size={17} strokeWidth={1.75} /> },
-  { to: '/reportes', label: 'Reportes y Exportación', icon: <FileSpreadsheet size={17} strokeWidth={1.75} /> },
-  { to: '/admin', label: 'Administración y ETL', icon: <Settings size={17} strokeWidth={1.75} />, roles: ['admin'] },
+  { to: '/', label: 'Dashboard Ejecutivo (KPIs)', icon: <BarChart3 size={17} strokeWidth={1.75} /> },
+  { to: '/calidad-psqi', label: 'Calidad del Sueño (PSQI)', icon: <Activity size={17} strokeWidth={1.75} /> },
+  { to: '/limpieza-cerebral', label: 'Limpieza Cerebral (DTI-ALPS)', icon: <BrainCircuit size={17} strokeWidth={1.75} /> },
+  { to: '/participantes', label: 'Evolución Individual e IA', icon: <UserCheck size={17} strokeWidth={1.75} /> },
+  { to: '/captura', label: 'Captura PSQI y DTI-ALPS', icon: <ClipboardEdit size={17} strokeWidth={1.75} /> },
+  { to: '/reportes', label: 'Reportes y Evidencia SQL', icon: <FileSpreadsheet size={17} strokeWidth={1.75} />, roles: ['analista', 'admin'] },
+  { to: '/admin', label: 'Reglas, Auditoría IA y ETL', icon: <Settings size={17} strokeWidth={1.75} />, roles: ['admin'] },
 ];
 
 export const AppShell: React.FC = () => {
@@ -55,7 +53,7 @@ export const AppShell: React.FC = () => {
             <div className="text-[15px] font-bold tracking-tight text-[#14202b]">
               Glympho<span className="text-[#0f766e]">Care</span>
             </div>
-            <div className="text-[11px] text-[#5a6877]">UNT · Analítica de Sueño N3</div>
+            <div className="text-[11px] text-[#5a6877]">UNT · PSQI &amp; Índice DTI-ALPS</div>
           </div>
           <button
             type="button"
@@ -112,23 +110,17 @@ export const AppShell: React.FC = () => {
 
   return (
     <div className="min-h-screen flex bg-[#f6f8fa]">
-      {/* Sidebar fijo en desktop */}
-      <aside className="hidden md:block w-[240px] shrink-0 sticky top-0 h-screen">
+      <aside className="hidden md:block w-[245px] shrink-0 sticky top-0 h-screen">
         {sidebarContent}
       </aside>
 
-      {/* Drawer movil */}
       {drawerOpen && (
         <div className="fixed inset-0 z-50 md:hidden flex">
-          <div className="w-[260px] h-full shadow-lg">{sidebarContent}</div>
-          <div
-            className="flex-1 bg-black/30"
-            onClick={() => setDrawerOpen(false)}
-          />
+          <div className="w-[265px] h-full shadow-lg">{sidebarContent}</div>
+          <div className="flex-1 bg-black/30" onClick={() => setDrawerOpen(false)} />
         </div>
       )}
 
-      {/* Contenido principal */}
       <div className="flex-1 min-w-0 flex flex-col">
         <header className="md:hidden sticky top-0 z-30 bg-white border-b border-[#dce2ea] px-4 py-2.5 flex items-center justify-between">
           <button

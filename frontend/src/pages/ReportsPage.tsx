@@ -1,17 +1,10 @@
 import React, { useEffect, useState } from 'react';
-import { Database, FileDown, FileSpreadsheet, Play } from 'lucide-react';
+import { Database, FileDown, Play } from 'lucide-react';
 import { ClinicalReportTable } from '../components/ClinicalReportTable';
 import { FilterBar } from '../components/FilterBar';
 import { useFilters } from '../context/FilterContext';
 import { apiDownload, apiFetch, filtersToQuery } from '../services/api';
 import type { ReportData } from '../types/glympho';
-
-const REPORT_TABS = [
-  { id: 'cohorte', label: '1 · Cohorte (RR-03)' },
-  { id: 'dias_semana', label: '2 · Días de la semana' },
-  { id: 'habitos', label: '3 · Hábitos vs KPIs (RR-06)' },
-  { id: 'sql_evidence', label: '4 · Evidencia SQL (Data Mart)' },
-];
 
 interface SqlQuerySpec {
   id: string;
@@ -33,19 +26,23 @@ interface SqlRunResult {
 
 export const ReportsPage: React.FC = () => {
   const { filters } = useFilters();
-  const [activeTab, setActiveTab] = useState<'cohorte' | 'dias_semana' | 'habitos' | 'sql_evidence'>('cohorte');
+  const [activeTab, setActiveTab] = useState<'facultades' | 'evolucion' | 'asociacion_reglas' | 'sql_evidence'>('facultades');
   const [report, setReport] = useState<ReportData | null>(null);
   const [history, setHistory] = useState<any[]>([]);
   const [exporting, setExporting] = useState(false);
 
   const [sqlQueries, setSqlQueries] = useState<SqlQuerySpec[]>([]);
-  const [selectedQueryId, setSelectedQueryId] = useState('q1_kpis');
+  const [selectedQueryId, setSelectedQueryId] = useState('kpi01_facultades');
+  const [customSql, setCustomSql] = useState<string>('');
   const [sqlResult, setSqlResult] = useState<SqlRunResult | null>(null);
+  const [sqlError, setSqlError] = useState<string | null>(null);
   const [sqlRunning, setSqlRunning] = useState(false);
 
   const loadReport = () => {
     if (activeTab === 'sql_evidence') return;
-    apiFetch<ReportData>(`/api/reports/preview/${activeTab}${filtersToQuery(filters)}`).then(setReport);
+    apiFetch<ReportData>(`/api/reports/preview/${activeTab}${filtersToQuery(filters)}`)
+      .then(setReport)
+      .catch(() => {});
   };
 
   const loadHistory = () => {
@@ -58,18 +55,29 @@ export const ReportsPage: React.FC = () => {
 
   useEffect(() => {
     loadHistory();
-    apiFetch<SqlQuerySpec[]>('/api/reports/sql-evidence').then(setSqlQueries).catch(() => {});
+    apiFetch<SqlQuerySpec[]>('/api/reports/sql-evidence')
+      .then((list) => {
+        setSqlQueries(list);
+        const first = list.find((q) => q.id === 'kpi01_facultades') || list[0];
+        if (first) setCustomSql(first.sql);
+      })
+      .catch(() => {});
   }, []);
 
-  const handleRunSql = async (qid?: string) => {
-    const id = qid || selectedQueryId;
+  const handleRunSql = async (qid?: string, useCustom = false) => {
     setSqlRunning(true);
+    setSqlError(null);
     try {
+      const payload = useCustom
+        ? { custom_sql: customSql }
+        : { query_id: qid || selectedQueryId };
       const res = await apiFetch<SqlRunResult>('/api/reports/sql-evidence/run', {
         method: 'POST',
-        body: JSON.stringify({ query_id: id }),
+        body: JSON.stringify(payload),
       });
       setSqlResult(res);
+    } catch (e: unknown) {
+      setSqlError(e instanceof Error ? e.message : 'Error al ejecutar consulta SQL');
     } finally {
       setSqlRunning(false);
     }
@@ -119,9 +127,9 @@ export const ReportsPage: React.FC = () => {
               type="button"
               disabled={exporting}
               onClick={() => handleExport('csv')}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded border border-[#dce2ea] bg-white hover:bg-[#f8fafc] text-[#14202b] text-[13px] font-medium cursor-pointer disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded border border-[#dce2ea] bg-white hover:bg-[#f8fafc] text-[#14202b] text-[13px] font-semibold cursor-pointer disabled:opacity-50"
             >
-              <FileSpreadsheet size={15} />
+              <FileDown size={15} />
               Exportar CSV
             </button>
           </div>
@@ -130,22 +138,27 @@ export const ReportsPage: React.FC = () => {
 
       {activeTab !== 'sql_evidence' && <FilterBar />}
 
-      <div className="flex flex-wrap gap-2 mb-4">
-        {REPORT_TABS.map((t) => (
+      <div className="flex flex-wrap gap-1.5 mb-3">
+        {[
+          { id: 'facultades', label: '1 · Comparativa Facultades (KPI-01 / KPI-04)' },
+          { id: 'evolucion', label: '2 · Evolución Longitudinal (KPI-02)' },
+          { id: 'asociacion_reglas', label: '3 · Reglas e IA (KPI-05)' },
+          { id: 'sql_evidence', label: '4 · Evidencia SQL en Amazon RDS' },
+        ].map((t) => (
           <button
             key={t.id}
             type="button"
             onClick={() => {
-              const next = t.id as 'cohorte' | 'dias_semana' | 'habitos' | 'sql_evidence';
+              const next = t.id as typeof activeTab;
               setActiveTab(next);
-              if (next === 'sql_evidence' && !sqlResult) {
-                handleRunSql(selectedQueryId);
+              if (next === 'sql_evidence' && !sqlResult && sqlQueries.length > 0) {
+                handleRunSql(selectedQueryId, false);
               }
             }}
-            className={`px-4 py-1.5 rounded-full text-[13px] font-medium border cursor-pointer ${
+            className={`px-3.5 py-2 rounded-md text-[13px] font-medium border cursor-pointer ${
               activeTab === t.id
-                ? 'bg-[#0f766e] border-[#0f766e] text-white'
-                : 'bg-white border-[#dce2ea] text-[#14202b] hover:bg-[#f8fafc]'
+                ? 'bg-[#0f766e] text-white border-[#0f766e]'
+                : 'bg-white text-[#334155] border-[#dce2ea] hover:bg-[#f8fafc]'
             }`}
           >
             {t.label}
@@ -161,8 +174,11 @@ export const ReportsPage: React.FC = () => {
               <select
                 value={selectedQueryId}
                 onChange={(e) => {
-                  setSelectedQueryId(e.target.value);
-                  handleRunSql(e.target.value);
+                  const id = e.target.value;
+                  setSelectedQueryId(id);
+                  const found = sqlQueries.find((q) => q.id === id);
+                  if (found) setCustomSql(found.sql);
+                  handleRunSql(id, false);
                 }}
                 className="text-[13px] font-medium border border-[#dce2ea] rounded px-3 py-1.5 bg-[#f8fafc]"
               >
@@ -173,21 +189,32 @@ export const ReportsPage: React.FC = () => {
             </div>
             <button
               type="button"
-              onClick={() => handleRunSql()}
+              onClick={() => handleRunSql(undefined, true)}
               disabled={sqlRunning}
               className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded bg-[#0f766e] text-white text-[13px] font-semibold cursor-pointer disabled:opacity-60"
             >
               <Play size={14} />
-              {sqlRunning ? 'Consultando RDS...' : 'Ejecutar consulta en Amazon RDS'}
+              {sqlRunning ? 'Consultando RDS...' : 'Ejecutar SQL en Amazon RDS'}
             </button>
           </div>
 
-          {activeSqlSpec && (
-            <div>
-              <p className="text-[12.5px] text-[#5a6877] mb-2">{activeSqlSpec.description}</p>
-              <pre className="p-3 rounded bg-[#14202b] text-[#e2e8f0] text-[11.5px] font-mono-num overflow-x-auto leading-relaxed">
-                {activeSqlSpec.sql}
-              </pre>
+          <div>
+            <p className="text-[12.5px] text-[#5a6877] mb-2">
+              {activeSqlSpec ? activeSqlSpec.description : 'Escribe cualquier consulta SELECT (solo lectura) sobre glympho_dw o glympho_oltp.'}
+            </p>
+            <textarea
+              value={customSql}
+              onChange={(e) => setCustomSql(e.target.value)}
+              rows={7}
+              spellCheck={false}
+              className="w-full p-3 rounded bg-[#14202b] text-[#e2e8f0] text-[12px] font-mono-num leading-relaxed border border-[#2d3b4e] focus:outline-none focus:border-[#0f766e]"
+              placeholder="SELECT * FROM glympho_dw.hecho_evaluacion_psqi LIMIT 10;"
+            />
+          </div>
+
+          {sqlError && (
+            <div className="p-2.5 rounded bg-[#fef2f2] border border-[#fecaca] text-[#991b1b] text-[12.5px]">
+              {sqlError}
             </div>
           )}
 

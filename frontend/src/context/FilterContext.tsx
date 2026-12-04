@@ -7,10 +7,10 @@ const EMPTY_FILTERS: GlobalFilters = {
   facultad: '',
   carrera: '',
   ciclo: '',
-  pantallas: '',
-  cafeina: '',
-  ejercicio: '',
-  estres: '',
+  sexo: '',
+  categoria_psqi: '',
+  pipeline: '',
+  dia_semana: '',
 };
 
 interface FilterContextValue {

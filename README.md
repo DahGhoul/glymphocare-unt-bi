@@ -1,122 +1,65 @@
-# GlymphoCare · Plataforma Analítica de Calidad del Sueño y Limpieza Cerebral (%N3)
+# GlymphoCare v2 · Analítica BI de Calidad del Sueño (PSQI) y Limpieza Cerebral (DTI-ALPS)
 
-**Universidad Nacional de Trujillo (UNT)** · Facultad de Ingeniería · Escuela Profesional de Ingeniería de Sistemas  
-**Curso:** Inteligencia de Negocios (Unidad III — Proyecto Final, Grupo G5) · **Docente:** Dr. Ricardo Darío Mendoza Rivera
-
-> **Propósito:** Integrar la percepción subjetiva del sueño (**PSQI**, **ESS** y hábitos de higiene) con métricas fisiológicas objetivas nocturnas (**SE**, **SOL**, **WASO**, **TST**, **Despertares** y **%N3**) en un **Data Mart en esquema estrella** sobre **Amazon RDS (PostgreSQL 16)**, destacando el sueño profundo de ondas lentas (**NREM N3**) como indicador de oportunidad de limpieza cerebral glinfática (*Xie et al., 2013, Science*).
+**Plataforma analítica web/móvil de Inteligencia de Negocios en AWS** desarrollada para el curso *Inteligencia de Negocios* (Universidad Nacional de Trujillo – Escuela de Ingeniería de Sistemas, **Grupo G5**).
 
 ---
 
-## Arquitectura General y Despliegue en AWS
+## Delimitación Científica y Metodológica
+
+* **Variable Independiente (VI) — Calidad del Sueño (`PSQI`):** evaluada con el *Pittsburgh Sleep Quality Index* (Buysse et al., 1989): 19 ítems agrupados en **7 componentes (`C1–C7`, 0–3)**, puntaje global **ordinal `0–21`**, punto de corte dicotómico uniforme **`> 5`** y 4 categorías graduales.
+* **Variable Dependiente (VD) — Limpieza Cerebral (`Índice DTI-ALPS`):** marcador subrogado no invasivo de función glinfática obtenido por MRI-DTI (Taoka et al., 2017):
+  $$\text{Índice ALPS} = \frac{\text{media}(D_{xx,\text{proy}}, D_{xx,\text{asoc}})}{\text{media}(D_{yy,\text{proy}}, D_{zz,\text{asoc}})}$$
+  En escala **de razón continua** adimensional (`ALPS >= 1.30` = función preservada en adultos jóvenes).
+* **Variable Interviniente — Plataforma BI en AWS:** **Amazon RDS PostgreSQL 16** + **FastAPI** + **ETL en Python** + **Motor de Reglas Deterministas** + **Google Gemini API acotado y auditado** + **React 19 + Apache ECharts** *(sin Power BI / Tableau y sin entrenamiento de modelos predictivos)*.
+
+---
+
+## Arquitectura y Data Mart en 4 Esquemas Estrella (`glympho_dw`)
 
 ```mermaid
 flowchart LR
-    U["Usuario (Navegador Desktop y Móvil)"]
-    FE["Frontend SPA (React 19 + TypeScript + Tailwind + Apache ECharts)"]
-    API["Backend API + Motor BI (FastAPI / Python 3.13 + SciPy + ReportLab)"]
-    ETL["Pipeline ETL Idempotente (Buysse PSQI + ESS + Validación CSV)"]
-    OLTP[("Amazon RDS PostgreSQL 16 - glympho_oltp (13 tablas)")]
-    DW[("Amazon RDS PostgreSQL 16 - glympho_dw (Data Mart Estrella)")]
-    LLM["Google Gemini API (gemini-3-flash-preview · Solo Interpretación)"]
-    S3[("Amazon S3 / EC2 - Respaldo CSV/PDF y Despliegue Web")]
-
-    U --> FE
-    FE --> API
-    API --> OLTP
-    API --> DW
-    API --> LLM
-    API --> S3
-    OLTP --> ETL
-    ETL --> DW
-```
-
-- **Sin herramientas BI propietarias:** Visualización 100% propia con **Apache ECharts** (evitando Power BI, QlikView y Tableau).
-- **IA estrictamente interpretativa (`RF-10`):** No entrena modelos predictivos ni realiza diagnóstico clínico (`RNF-07`).
-
----
-
-## Modelo Dimensional (Data Mart `glympho_dw`)
-
-```mermaid
-erDiagram
-    dim_tiempo ||--o{ fact_sueno_noche : "tiempo_key"
-    dim_participante ||--o{ fact_sueno_noche : "participante_key"
-    dim_carrera ||--o{ fact_sueno_noche : "carrera_key"
-    dim_habito ||--o{ fact_sueno_noche : "habito_key"
-
-    dim_tiempo ||--o{ fact_cuestionario : "tiempo_key"
-    dim_participante ||--o{ fact_cuestionario : "participante_key"
-    dim_carrera ||--o{ fact_cuestionario : "carrera_key"
-    dim_habito ||--o{ fact_cuestionario : "habito_key"
+    OLTP["Amazon RDS · glympho_oltp\n(13 tablas de dominio)"] --> ETL["ETL Idempotente\nPSQI C1-C7 · DTI-ALPS · Deltas Δ"]
+    ETL --> DW["Amazon RDS · glympho_dw\n7 Dimensiones · 4 Hechos · 17 Medidas"]
+    DW --> API["FastAPI REST API\nSciPy · Reglas · ReportLab PDF/CSV · SQL READ-ONLY"]
+    API --> UI["React 19 + TypeScript\nApache ECharts (7 vistas responsive)"]
+    API --> IA["Google Gemini Auditado\nValidador anti-predicción (interpretacion_gemini)"]
 ```
 
 ---
 
-## Vistas Principales de la Plataforma
+## Los 5 KPIs Oficiales (Demostrables vía SQL Directo)
 
-### Dashboard Ejecutivo e Interpretación de Cohorte con Gemini
-![Dashboard Ejecutivo GlymphoCare](docs/screenshots/03_dashboard_ejecutivo.png)
-
-### Limpieza Cerebral (%N3), Índice Glinfático y Simulador de Horarios
-![Limpieza Cerebral y Simulador](docs/screenshots/05_limpieza_cerebral.png)
-
-### Evidencia SQL en Vivo contra Amazon RDS (Data Mart)
-![Evidencia SQL Amazon RDS](docs/screenshots/11_evidencia_sql.png)
-
----
-
-## Ficha de los 8 KPIs Oficiales
-
-| ID | Indicador | Fórmula / Regla | Umbral de Referencia |
+| KPI | Nombre | Fórmula (Columnas del Data Mart) | Semáforo |
 | :--- | :--- | :--- | :--- |
-| **RI-01** | **PSQI Global** | Suma de 7 componentes `C1..C7` (Buysse et al., 1989) | `> 5` = Mala calidad |
-| **RI-03** | **ESS Epworth** | Suma de 8 situaciones diurnas (`0–3` c/u) | `> 10` = Somnolencia excesiva |
-| **RI-04** | **Eficiencia del Sueño (SE)** | `(TST / TIB) × 100` | `>= 85%` |
-| **RI-05** | **Latencia de Inicio (SOL)** | Minutos hasta el primer registro de sueño | `<= 20 min` (`> 30 min` alterado) |
-| **RI-06** | **WASO** | `TIB − SOL − TST` | `<= 40 min` |
-| **RI-07** | **TST** | `N1 + N2 + N3 + REM` | `>= 7 h` (`420 min`) |
-| **RI-08** | **Número de Despertares** | Conteo de despertares por noche | Menor es mejor |
-| **RI-09** | **Sueño Profundo (%N3)** | `(Min N3 / TST) × 100` | Seguimiento propio (`>= 15%` ref.) |
+| **KPI-01** | Tasa de mala calidad del sueño (PSQI) | `SUM(Indicador_Mal_Dormidor) ÷ SUM(Cantidad_Evaluaciones_PSQI) × 100` | Verde ≤30% · Amarillo 31–50% · Rojo >50% |
+| **KPI-02** | Evolución individual favorable | PSQI (`Δ<0`) y ALPS (`Δ>0`) sobre seguimientos `>= 2` (NULL-safe) | Verde ≥70% · Amarillo 45–69% · Rojo <45% |
+| **KPI-03** | Brecha de deterioro glinfático (PSQI–ALPS) | `AVG(ALPS \| PSQI<=5) − AVG(ALPS \| PSQI>5)` + Spearman `ρ` | Verde <0.05 · Amarillo 0.05–0.14 · Rojo ≥0.15 |
+| **KPI-04** | Índice de función glinfática preservada | `SUM(Indicador_ALPS_Preservado) ÷ SUM(Cantidad_Mediciones_ALPS) × 100` | Verde ≥75% · Amarillo 50–74% · Rojo <50% |
+| **KPI-05** | Tasa de alertas críticas y auditoría IA | `SUM(Cantidad_Alertas_Criticas) ÷ SUM(Cantidad_Recomendaciones) × 100` | Verde ≤15% · Amarillo 16–30% · Rojo >30% |
 
 ---
 
-## Inicio Rápido (1 Clic en Windows)
+## Inicio Rápido (1-Clic en Windows)
 
-1. Copia `.env.example` a `.env` (apuntando a Docker PostgreSQL local o a tu endpoint de **Amazon RDS**).
-2. Ejecuta **`INICIAR_GLYMPHOCARE.bat`** (levanta FastAPI `:8000`, Vite `:5173` y abre el navegador).
-3. Accede con cualquiera de los **4 roles de demostración** (contraseña: `Glympho2026!`):
+1. Copia `.env.example` a `.env` (si deseas conectar a tu instancia de Amazon RDS o agregar `GEMINI_API_KEY`; si lo dejas por defecto usa PostgreSQL local en Docker `:5433`).
+2. Haz doble clic en **`INICIAR_GLYMPHOCARE.bat`** (auto-configura `.venv`, instala paquetes faltantes, siembra los 90 participantes si es PostgreSQL local y abre `http://localhost:5173`).
 
-| Rol | Correo | Capacidades |
+### Credenciales Demo (`Glympho2026!`)
+| Rol | Correo | Alcance |
 | :--- | :--- | :--- |
-| **Admin BI** | `admin@glymphocare.edu.pe` | Reglas/umbrales configurables, gestión de usuarios, ETL manual y clave Gemini |
-| **Analista** | `analista@glymphocare.edu.pe` | Dashboards BI, correlaciones, simulador, reportes PDF/CSV, Evidencia SQL e IA |
-| **Investigador** | `investigador@glymphocare.edu.pe` | Captura multi-paso PSQI/ESS, carga CSV wearable y seguimiento individual |
-| **Participante** | `estudiante@glymphocare.edu.pe` | Registro de evaluaciones propias, subida CSV y lectura de recomendaciones |
+| `admin` | `admin@glymphocare.edu.pe` | Control total, CRUD `regla_decision`, auditoría IA y ETL |
+| `analista` | `analista@glymphocare.edu.pe` | Dashboards BI, 3 reportes PDF/CSV y Evidencia SQL RDS |
+| `investigador` | `investigador@glymphocare.edu.pe` | Captura PSQI/DTI-ALPS, carga CSV y análisis de cohorte |
+| `participante` | `estudiante@glymphocare.edu.pe` | Perfil longitudinal `UNT-001` y captura personal |
 
 ---
 
-## Estructura del Repositorio
+## Capturas del Sistema (v2)
 
-```text
-glymphocare/
-├── database/              # DDLs OLTP (13 tablas), Data Mart Estrella, reglas y consultas SQL
-├── etl/                   # Calculo oficial Buysse PSQI/ESS, validadores CSV y ETL idempotente
-├── backend/               # FastAPI, estadistica SciPy, motor de reglas, PDF ReportLab y Gemini
-├── frontend/              # React 19 + TypeScript + Tailwind CSS + Apache ECharts (responsive)
-├── deploy/aws/            # Guia AWS Free Tier desde cero, migrate_to_rds.ps1, Docker + Nginx
-├── sample_csvs/           # 3 archivos CSV de wearables listos para demostracion en vivo
-├── docs/screenshots/      # Capturas reales de los 12 estados/pantallas del sistema
-├── scripts/               # Generador automatizado de entregables oficiales UNIDAD3 (.docx)
-└── tests/                 # Suite pytest (11 tests unitarios y de integracion E2E)
-```
+| Login y Registro | Dashboard Ejecutivo (5 KPIs) | Calidad Subjetiva PSQI (C1–C7) |
+| :---: | :---: | :---: |
+| ![Login](docs/screenshots/01_login.png) | ![Dashboard Ejecutivo](docs/screenshots/02_dashboard_ejecutivo.png) | ![Calidad PSQI](docs/screenshots/03_calidad_psqi.png) |
 
----
-
-## Integrantes — Grupo G5 (UNT · Ingeniería de Sistemas, 2026)
-
-- Cuba Moya, Diego Joel
-- Herrera Rodríguez, Anghela Tatiana
-- Polonio Ramos, Franco Imanol
-- Rivas Calderón, Zaleth Valentina
-- Robles Romero, Ronaldo Carlos
-- Villanueva Rosales, Estefany Lucía
+| Limpieza Cerebral (DTI-ALPS) | Evolución Individual e IA | Evidencia SQL en Amazon RDS |
+| :---: | :---: | :---: |
+| ![DTI-ALPS](docs/screenshots/04_limpieza_cerebral.png) | ![Participante IA](docs/screenshots/05_participante_ia.png) | ![Evidencia SQL](docs/screenshots/10_evidencia_sql.png) |

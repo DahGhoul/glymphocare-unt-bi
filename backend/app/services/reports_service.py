@@ -1,4 +1,4 @@
-"""Constructor de los 3 reportes clinicos oficiales desde el Data Mart (glympho_dw)."""
+"""Constructor de los 3 reportes clinicos oficiales v2 desde el Data Mart (glympho_dw)."""
 
 from __future__ import annotations
 
@@ -7,92 +7,62 @@ from typing import Any, Dict, List, Tuple
 import psycopg
 
 
-def build_where_clause(filters: Dict[str, Any], table_alias: str = "f") -> Tuple[str, List[Any]]:
+def _where_part(filters: Dict[str, Any]) -> Tuple[str, List[Any]]:
     clauses: List[str] = []
     params: List[Any] = []
-
-    if filters.get("date_from"):
-        clauses.append("dt.fecha >= %s")
-        params.append(filters["date_from"])
-    if filters.get("date_to"):
-        clauses.append("dt.fecha <= %s")
-        params.append(filters["date_to"])
     if filters.get("facultad"):
-        clauses.append("dc.facultad = %s")
+        clauses.append("dp.facultad = %s")
         params.append(filters["facultad"])
     if filters.get("carrera"):
-        clauses.append("dc.carrera = %s")
+        clauses.append("dp.carrera = %s")
         params.append(filters["carrera"])
     if filters.get("ciclo"):
-        clauses.append("dp.ciclo = %s")
+        clauses.append("dp.ciclo_academico = %s")
         params.append(int(filters["ciclo"]))
-    if filters.get("pantallas"):
-        clauses.append("dh.uso_pantallas = %s")
-        params.append(filters["pantallas"])
-    if filters.get("cafeina"):
-        clauses.append("dh.cafeina = %s")
-        params.append(filters["cafeina"])
-    if filters.get("ejercicio"):
-        clauses.append("dh.ejercicio = %s")
-        params.append(filters["ejercicio"])
-    if filters.get("estres"):
-        clauses.append("dh.estres = %s")
-        params.append(filters["estres"])
-
-    if not clauses:
-        return "", []
-    return "WHERE " + " AND ".join(clauses), params
-
-
-def _calc_night_row(label: str, row_type: str, nights: int, sol: float, waso: float, tst: float, min_n3: float, desp: float) -> Dict[str, Any]:
-    tib = sol + waso + tst
-    se = (tst / tib * 100.0) if tib > 0 else 0.0
-    pct_n3 = (min_n3 / tst * 100.0) if tst > 0 else 0.0
-    values = [int(nights), round(sol, 1), round(waso, 1), round(tst, 1), round(se, 1), round(pct_n3, 1), round(desp, 1)]
-    bad = [
-        False,
-        sol > 20.0,
-        waso > 40.0,
-        tst < 420.0,
-        se < 85.0,
-        False,
-        False,
-    ]
-    return {"type": row_type, "label": label, "values": values, "bad": bad}
+    if filters.get("sexo"):
+        clauses.append("dp.sexo = %s")
+        params.append(filters["sexo"])
+    return ("WHERE " + " AND ".join(clauses), params) if clauses else ("", [])
 
 
 def generate_report_data(conn: psycopg.Connection, report_type: str, filters: Dict[str, Any]) -> Dict[str, Any]:
-    where_sql, params = build_where_clause(filters)
+    w_part, p_part = _where_part(filters)
 
     with conn.cursor() as cur:
-        if report_type == "cohorte":
+        if report_type == "facultades":
             cur.execute(
                 f"""
-                WITH ultimo_psqi AS (
-                    SELECT DISTINCT ON (fc.participante_key)
-                        fc.participante_key,
-                        dc.facultad,
-                        dc.carrera,
-                        fc.clasificacion_psqi
-                    FROM glympho_dw.fact_cuestionario fc
-                    JOIN glympho_dw.dim_tiempo dt ON dt.tiempo_key = fc.tiempo_key
-                    JOIN glympho_dw.dim_participante dp ON dp.participante_key = fc.participante_key
-                    JOIN glympho_dw.dim_carrera dc ON dc.carrera_key = fc.carrera_key
-                    JOIN glympho_dw.dim_habito dh ON dh.habito_key = fc.habito_key
-                    {where_sql}
-                    ORDER BY fc.participante_key, dt.fecha DESC
+                WITH ult_psqi AS (
+                    SELECT DISTINCT ON (h.participante_key)
+                        h.participante_key, h.puntaje_global_psqi, h.indicador_mal_dormidor
+                    FROM glympho_dw.hecho_evaluacion_psqi h
+                    JOIN glympho_dw.dim_tiempo dt ON dt.tiempo_key = h.tiempo_key
+                    ORDER BY h.participante_key, dt.fecha DESC
+                ),
+                ult_alps AS (
+                    SELECT DISTINCT ON (a.participante_key)
+                        a.participante_key, a.indice_dti_alps, a.indicador_alps_preservado
+                    FROM glympho_dw.hecho_limpieza_cerebral_alps a
+                    JOIN glympho_dw.dim_tiempo dt ON dt.tiempo_key = a.tiempo_key
+                    ORDER BY a.participante_key, dt.fecha DESC
                 )
                 SELECT
-                    facultad,
-                    carrera,
-                    SUM(CASE WHEN clasificacion_psqi = 'Buen dormidor' THEN 1 ELSE 0 END) AS buenos,
-                    SUM(CASE WHEN clasificacion_psqi = 'Mal dormidor' THEN 1 ELSE 0 END) AS malos,
-                    COUNT(*) AS total
-                FROM ultimo_psqi
-                GROUP BY facultad, carrera
-                ORDER BY facultad, total DESC, carrera
+                    dp.facultad,
+                    dp.carrera,
+                    COUNT(*) AS participantes,
+                    SUM(CASE WHEN up.indicador_mal_dormidor = 0 THEN 1 ELSE 0 END) AS buenos,
+                    SUM(CASE WHEN up.indicador_mal_dormidor = 1 THEN 1 ELSE 0 END) AS malos,
+                    AVG(up.puntaje_global_psqi) AS psqi_prom,
+                    AVG(ua.indice_dti_alps) AS alps_prom,
+                    SUM(COALESCE(ua.indicador_alps_preservado, 0)) AS alps_pres
+                FROM glympho_dw.dim_participante dp
+                LEFT JOIN ult_psqi up ON up.participante_key = dp.participante_key
+                LEFT JOIN ult_alps ua ON ua.participante_key = dp.participante_key
+                {w_part}
+                GROUP BY dp.facultad, dp.carrera
+                ORDER BY dp.facultad, participantes DESC, dp.carrera
                 """,
-                params,
+                p_part,
             )
             raw = cur.fetchall()
             rows: List[Dict[str, Any]] = []
@@ -100,207 +70,222 @@ def generate_report_data(conn: psycopg.Connection, report_type: str, filters: Di
             for r in raw:
                 by_fac.setdefault(r["facultad"], []).append(r)
 
-            tot_b, tot_m, tot_n = 0, 0, 0
+            tot_b = tot_m = tot_n = tot_pres = 0
+            acc_psqi = acc_alps = 0.0
             for fac, items in by_fac.items():
                 rows.append({"type": "group", "label": fac, "values": [], "bad": []})
-                fb, fm, fn = 0, 0, 0
+                fb = fm = fn = fpres = 0
+                fpsqi = falps = 0.0
                 for it in items:
-                    b, m, n = int(it["buenos"]), int(it["malos"]), int(it["total"])
-                    pct = round(m / n * 100.0, 1) if n else 0.0
-                    rows.append({"type": "item", "label": it["carrera"], "values": [b, m, n, pct], "bad": [False, False, False, pct > 50.0]})
-                    fb += b; fm += m; fn += n
-                fpct = round(fm / fn * 100.0, 1) if fn else 0.0
-                rows.append({"type": "subtotal", "label": f"Total {fac}", "values": [fb, fm, fn, fpct], "bad": [False, False, False, fpct > 50.0]})
-                tot_b += fb; tot_m += fm; tot_n += fn
+                    n = int(it["participantes"])
+                    b = int(it["buenos"] or 0)
+                    m = int(it["malos"] or 0)
+                    p_avg = round(float(it["psqi_prom"] or 0), 2)
+                    a_avg = round(float(it["alps_prom"] or 0), 3)
+                    pres = int(it["alps_pres"] or 0)
+                    pct_mala = round(m / n * 100.0, 1) if n else 0.0
+                    pct_pres = round(pres / n * 100.0, 1) if n else 0.0
+                    rows.append({
+                        "type": "item",
+                        "label": it["carrera"],
+                        "values": [n, b, m, pct_mala, p_avg, a_avg, pct_pres],
+                        "bad": [False, False, False, pct_mala > 50.0, p_avg > 5.0, a_avg < 1.30, pct_pres < 50.0],
+                    })
+                    fb += b; fm += m; fn += n; fpres += pres
+                    fpsqi += float(it["psqi_prom"] or 0) * n
+                    falps += float(it["alps_prom"] or 0) * n
 
-            tpct = round(tot_m / tot_n * 100.0, 1) if tot_n else 0.0
-            rows.append({"type": "total", "label": "Totales de cohorte", "values": [tot_b, tot_m, tot_n, tpct], "bad": [False, False, False, False]})
+                fpct_m = round(fm / fn * 100.0, 1) if fn else 0.0
+                fp_avg = round(fpsqi / fn, 2) if fn else 0.0
+                fa_avg = round(falps / fn, 3) if fn else 0.0
+                fpct_p = round(fpres / fn * 100.0, 1) if fn else 0.0
+                rows.append({
+                    "type": "subtotal",
+                    "label": f"Total {fac}",
+                    "values": [fn, fb, fm, fpct_m, fp_avg, fa_avg, fpct_p],
+                    "bad": [False, False, False, fpct_m > 50.0, fp_avg > 5.0, fa_avg < 1.30, fpct_p < 50.0],
+                })
+                tot_b += fb; tot_m += fm; tot_n += fn; tot_pres += fpres
+                acc_psqi += fpsqi; acc_alps += falps
+
+            tpct_m = round(tot_m / tot_n * 100.0, 1) if tot_n else 0.0
+            tp_avg = round(acc_psqi / tot_n, 2) if tot_n else 0.0
+            ta_avg = round(acc_alps / tot_n, 3) if tot_n else 0.0
+            tpct_p = round(tot_pres / tot_n * 100.0, 1) if tot_n else 0.0
+            rows.append({
+                "type": "total",
+                "label": "Totales de cohorte",
+                "values": [tot_n, tot_b, tot_m, tpct_m, tp_avg, ta_avg, tpct_p],
+                "bad": [False, False, False, tpct_m > 50.0, tp_avg > 5.0, ta_avg < 1.30, tpct_p < 50.0],
+            })
 
             return {
-                "id": "cohorte",
-                "title": "RESUMEN DE COHORTE. Buenos y malos dormidores",
-                "subtitle": "Clasificación clínica según último PSQI del período por Facultad y Carrera",
+                "id": "facultades",
+                "title": "REPORTE 1 · COMPARATIVA POR FACULTAD Y ESCUELA (KPI-01 y KPI-04)",
+                "subtitle": "Último PSQI vigente vs. último Índice DTI-ALPS por Facultad y Escuela Profesional UNT",
                 "unit": "Participantes",
-                "group_header": "Clasificación (PSQI)",
+                "group_header": "Indicadores PSQI + DTI-ALPS",
                 "group_start": 0,
-                "group_span": 2,
-                "columns": ["Buen dormidor (PSQI <= 5)", "Mal dormidor (PSQI > 5)", "Total", "% mal dormidores"],
-                "decimals": [0, 0, 0, 1],
+                "group_span": 4,
+                "columns": ["Total", "Buenos (<=5)", "Malos (>5)", "% Mala Cal.", "PSQI Prom.", "ALPS Prom.", "% ALPS >=1.30"],
+                "decimals": [0, 0, 0, 1, 2, 3, 1],
                 "rows": rows,
                 "n_sample": tot_n,
-                "note": "RR-03. Hecho: fact_cuestionario (último PSQI del período por participante) · Dimensiones: dim_carrera, dim_tiempo. Cálculo: conteo de participantes; mal dormidor si PSQI global > 5.",
+                "note": "Hechos: hecho_evaluacion_psqi y hecho_limpieza_cerebral_alps (última medición vigente por participante). Corte PSQI > 5 (Buysse et al., 1989); ALPS preservado >= 1.30 (marcador subrogado no invasivo).",
             }
 
-        if report_type == "dias_semana":
+        if report_type == "evolucion":
             cur.execute(
                 f"""
+                WITH psqi_traj AS (
+                    SELECT
+                        h.participante_key,
+                        FIRST_VALUE(h.puntaje_global_psqi) OVER (PARTITION BY h.participante_key ORDER BY dt.fecha ASC) AS psqi_ini,
+                        FIRST_VALUE(h.puntaje_global_psqi) OVER (PARTITION BY h.participante_key ORDER BY dt.fecha DESC) AS psqi_fin
+                    FROM glympho_dw.hecho_evaluacion_psqi h
+                    JOIN glympho_dw.dim_tiempo dt ON dt.tiempo_key = h.tiempo_key
+                ),
+                psqi_uniq AS (
+                    SELECT DISTINCT participante_key, psqi_ini, psqi_fin FROM psqi_traj
+                ),
+                alps_traj AS (
+                    SELECT
+                        a.participante_key,
+                        COUNT(*) OVER (PARTITION BY a.participante_key) AS n_alps,
+                        FIRST_VALUE(a.indice_dti_alps) OVER (PARTITION BY a.participante_key ORDER BY dt.fecha ASC) AS alps_ini,
+                        FIRST_VALUE(a.indice_dti_alps) OVER (PARTITION BY a.participante_key ORDER BY dt.fecha DESC) AS alps_fin
+                    FROM glympho_dw.hecho_limpieza_cerebral_alps a
+                    JOIN glympho_dw.dim_tiempo dt ON dt.tiempo_key = a.tiempo_key
+                ),
+                alps_uniq AS (
+                    SELECT DISTINCT participante_key, n_alps, alps_ini, alps_fin FROM alps_traj
+                )
                 SELECT
-                    dt.es_fin_semana,
-                    dt.dia_semana_num,
-                    dt.dia_semana,
-                    COUNT(*) AS noches,
-                    AVG(fsn.sol_min) AS sol,
-                    AVG(fsn.waso_min) AS waso,
-                    AVG(fsn.tst_min) AS tst,
-                    AVG(fsn.min_n3) AS min_n3,
-                    AVG(fsn.despertares) AS desp
-                FROM glympho_dw.fact_sueno_noche fsn
-                JOIN glympho_dw.dim_tiempo dt ON dt.tiempo_key = fsn.tiempo_key
-                JOIN glympho_dw.dim_participante dp ON dp.participante_key = fsn.participante_key
-                JOIN glympho_dw.dim_carrera dc ON dc.carrera_key = fsn.carrera_key
-                JOIN glympho_dw.dim_habito dh ON dh.habito_key = fsn.habito_key
-                {where_sql}
-                GROUP BY dt.es_fin_semana, dt.dia_semana_num, dt.dia_semana
-                ORDER BY dt.es_fin_semana, dt.dia_semana_num
+                    dp.facultad,
+                    COUNT(*) AS participantes,
+                    AVG(pu.psqi_ini) AS psqi_ini,
+                    AVG(pu.psqi_fin) AS psqi_fin,
+                    AVG(pu.psqi_fin - pu.psqi_ini) AS delta_psqi,
+                    ROUND(SUM(CASE WHEN (pu.psqi_fin - pu.psqi_ini) < 0 THEN 1 ELSE 0 END)*100.0 / NULLIF(COUNT(*),0), 1) AS pct_fav_psqi,
+                    AVG(au.alps_ini) AS alps_ini,
+                    AVG(au.alps_fin) AS alps_fin,
+                    ROUND(
+                        SUM(CASE WHEN au.n_alps >= 2 AND (au.alps_fin - au.alps_ini) > 0 THEN 1 ELSE 0 END)*100.0
+                        / NULLIF(SUM(CASE WHEN au.n_alps >= 2 THEN 1 ELSE 0 END), 0),
+                        1
+                    ) AS pct_fav_alps
+                FROM glympho_dw.dim_participante dp
+                JOIN psqi_uniq pu ON pu.participante_key = dp.participante_key
+                LEFT JOIN alps_uniq au ON au.participante_key = dp.participante_key
+                {w_part}
+                GROUP BY dp.facultad
+                ORDER BY pct_fav_psqi DESC
                 """,
-                params,
+                p_part,
             )
             raw = cur.fetchall()
             rows = []
-            groups = [
-                ("Entre semana", [r for r in raw if not r["es_fin_semana"]]),
-                ("Fin de semana", [r for r in raw if r["es_fin_semana"]]),
-            ]
             tot_n = 0
-            acc_sol = acc_waso = acc_tst = acc_n3 = acc_desp = 0.0
-            for gname, items in groups:
-                if not items:
-                    continue
-                rows.append({"type": "group", "label": gname, "values": [], "bad": []})
-                gn = 0
-                g_sol = g_waso = g_tst = g_n3 = g_desp = 0.0
-                for it in items:
-                    n = int(it["noches"])
-                    sol, waso, tst, n3, desp = float(it["sol"]), float(it["waso"]), float(it["tst"]), float(it["min_n3"]), float(it["desp"])
-                    rows.append(_calc_night_row(it["dia_semana"], "item", n, sol, waso, tst, n3, desp))
-                    gn += n
-                    g_sol += sol * n; g_waso += waso * n; g_tst += tst * n; g_n3 += n3 * n; g_desp += desp * n
-                if gn > 0:
-                    rows.append(_calc_night_row(f"Total {gname.lower()}", "subtotal", gn, g_sol / gn, g_waso / gn, g_tst / gn, g_n3 / gn, g_desp / gn))
-                    tot_n += gn
-                    acc_sol += g_sol; acc_waso += g_waso; acc_tst += g_tst; acc_n3 += g_n3; acc_desp += g_desp
-
-            if tot_n > 0:
-                trow = _calc_night_row("Totales ponderados", "total", tot_n, acc_sol / tot_n, acc_waso / tot_n, acc_tst / tot_n, acc_n3 / tot_n, acc_desp / tot_n)
-                trow["bad"] = [False] * 7
-                rows.append(trow)
-
-            return {
-                "id": "dias_semana",
-                "title": "INDICADORES DE SUEÑO POR DÍA DE LA SEMANA",
-                "subtitle": "Comparativa ponderada entre días académicos (lun–vie) y fin de semana (sáb–dom)",
-                "unit": "Promedio por noche",
-                "group_header": "Promedio por noche",
-                "group_start": 1,
-                "group_span": 6,
-                "columns": ["Noches registradas", "SOL (min)", "WASO (min)", "TST (min)", "SE (%)", "%N3", "Despertares"],
-                "decimals": [0, 1, 1, 1, 1, 1, 1],
-                "rows": rows,
-                "n_sample": tot_n,
-                "note": "Hecho: fact_sueno_noche · Dimensión: dim_tiempo. Subtotales y totales ponderados por noches registradas; SE = TST / (SOL + WASO + TST); %N3 = N3 / TST. En rojo: fuera de umbral (SOL > 20, WASO > 40, TST < 420 min, SE < 85%).",
-            }
-
-        # Reporte 3: habitos (RR-06)
-        cur.execute(
-            f"""
-            WITH ultimo_psqi AS (
-                SELECT DISTINCT ON (fc.participante_key)
-                    fc.participante_key,
-                    fc.psqi_global
-                FROM glympho_dw.fact_cuestionario fc
-                JOIN glympho_dw.dim_tiempo dt ON dt.tiempo_key = fc.tiempo_key
-                JOIN glympho_dw.dim_participante dp ON dp.participante_key = fc.participante_key
-                JOIN glympho_dw.dim_carrera dc ON dc.carrera_key = fc.carrera_key
-                JOIN glympho_dw.dim_habito dh ON dh.habito_key = fc.habito_key
-                {where_sql}
-                ORDER BY fc.participante_key, dt.fecha DESC
-            ),
-            part_noches AS (
-                SELECT
-                    fsn.participante_key,
-                    AVG(fsn.sol_min) AS sol,
-                    AVG(fsn.waso_min) AS waso,
-                    AVG(fsn.tst_min) AS tst,
-                    AVG(fsn.min_n3) AS min_n3,
-                    (ARRAY_AGG(dh.uso_pantallas ORDER BY dt.fecha DESC))[1] AS uso_pantallas,
-                    (ARRAY_AGG(dh.cafeina ORDER BY dt.fecha DESC))[1] AS cafeina,
-                    (ARRAY_AGG(dh.ejercicio ORDER BY dt.fecha DESC))[1] AS ejercicio,
-                    (ARRAY_AGG(dh.estres ORDER BY dt.fecha DESC))[1] AS estres
-                FROM glympho_dw.fact_sueno_noche fsn
-                JOIN glympho_dw.dim_tiempo dt ON dt.tiempo_key = fsn.tiempo_key
-                JOIN glympho_dw.dim_participante dp ON dp.participante_key = fsn.participante_key
-                JOIN glympho_dw.dim_carrera dc ON dc.carrera_key = fsn.carrera_key
-                JOIN glympho_dw.dim_habito dh ON dh.habito_key = fsn.habito_key
-                {where_sql}
-                GROUP BY fsn.participante_key
-            )
-            SELECT
-                pn.uso_pantallas, pn.cafeina, pn.ejercicio, pn.estres,
-                pn.sol, pn.waso, pn.tst, pn.min_n3,
-                up.psqi_global
-            FROM part_noches pn
-            JOIN ultimo_psqi up ON up.participante_key = pn.participante_key
-            """,
-            params + params,
-        )
-        parts = cur.fetchall()
-        habit_groups = [
-            ("Uso de pantallas antes de dormir", "uso_pantallas", [(">1h", "Sí (> 1 h)"), ("<=1h", "No (<= 1 h)")]),
-            ("Cafeína", "cafeina", [("despues_14h", "Después de las 14:00 h"), ("antes_14h_o_ninguna", "Antes de las 14:00 h o ninguna")]),
-            ("Ejercicio físico", "ejercicio", [(">=3_dias", ">= 3 días por semana"), ("<3_dias", "< 3 días por semana")]),
-            ("Nivel de estrés académico", "estres", [("alto", "Alto"), ("medio", "Medio"), ("bajo", "Bajo")]),
-        ]
-
-        rows = []
-        n_total = len(parts)
-        for gtitle, key, levels in habit_groups:
-            rows.append({"type": "group", "label": gtitle, "values": [], "bad": []})
-            cn = 0
-            c_sol = c_waso = c_tst = c_n3 = c_psqi = 0.0
-            for raw_val, display_val in levels:
-                sub = [p for p in parts if p[key] == raw_val]
-                if not sub:
-                    continue
-                n = len(sub)
-                sol = sum(float(p["sol"]) for p in sub) / n
-                waso = sum(float(p["waso"]) for p in sub) / n
-                tst = sum(float(p["tst"]) for p in sub) / n
-                n3 = sum(float(p["min_n3"]) for p in sub) / n
-                psqi = sum(float(p["psqi_global"]) for p in sub) / n
-                tib = sol + waso + tst
-                se = (tst / tib * 100.0) if tib else 0.0
-                pct_n3 = (n3 / tst * 100.0) if tst else 0.0
+            acc = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+            for r in raw:
+                n = int(r["participantes"])
+                p_ini = round(float(r["psqi_ini"] or 0), 2)
+                p_fin = round(float(r["psqi_fin"] or 0), 2)
+                dp_val = round(float(r["delta_psqi"] or 0), 2)
+                pf_p = round(float(r["pct_fav_psqi"] or 0), 1)
+                a_ini = round(float(r["alps_ini"] or 0), 3)
+                a_fin = round(float(r["alps_fin"] or 0), 3)
+                pf_a = round(float(r["pct_fav_alps"] or 0), 1)
                 rows.append({
                     "type": "item",
-                    "label": display_val,
-                    "values": [n, round(sol, 1), round(waso, 1), round(tst, 1), round(se, 1), round(pct_n3, 1), round(psqi, 1)],
-                    "bad": [False, sol > 20.0, waso > 40.0, tst < 420.0, se < 85.0, False, psqi > 5.0],
+                    "label": r["facultad"],
+                    "values": [n, p_ini, p_fin, dp_val, pf_p, a_ini, a_fin, pf_a],
+                    "bad": [False, False, p_fin > 5.0, dp_val > 0, pf_p < 45.0, False, a_fin < 1.30, pf_a < 45.0],
                 })
-                cn += n
-                c_sol += sol * n; c_waso += waso * n; c_tst += tst * n; c_n3 += n3 * n; c_psqi += psqi * n
+                tot_n += n
+                for idx_v, val_v in enumerate((p_ini, p_fin, dp_val, pf_p, a_ini, a_fin, pf_a)):
+                    acc[idx_v] += val_v * n
 
-            if cn > 0:
-                msol, mwaso, mtst, mn3, mpsqi = c_sol / cn, c_waso / cn, c_tst / cn, c_n3 / cn, c_psqi / cn
-                mse = mtst / (msol + mwaso + mtst) * 100.0
-                mpn3 = mn3 / mtst * 100.0
+            if tot_n > 0:
+                avgs = [round(v / tot_n, d) for v, d in zip(acc, (2, 2, 2, 1, 3, 3, 1))]
                 rows.append({
-                    "type": "subtotal",
-                    "label": "Cohorte ponderada",
-                    "values": [cn, round(msol, 1), round(mwaso, 1), round(mtst, 1), round(mse, 1), round(mpn3, 1), round(mpsqi, 1)],
-                    "bad": [False] * 7,
+                    "type": "total",
+                    "label": "Promedio ponderado cohorte",
+                    "values": [tot_n, *avgs],
+                    "bad": [False, False, avgs[1] > 5.0, avgs[2] > 0, avgs[3] < 45.0, False, avgs[5] < 1.30, avgs[6] < 45.0],
                 })
+
+            return {
+                "id": "evolucion",
+                "title": "REPORTE 2 · EVOLUCIÓN INDIVIDUAL LONGITUDINAL (KPI-02)",
+                "subtitle": "Comparativa Primera vs. Última medición por Facultad (PSQI y DTI-ALPS NULL-safe)",
+                "unit": "Trayectoria longitudinal",
+                "group_header": "Evolución PSQI / DTI-ALPS",
+                "group_start": 1,
+                "group_span": 4,
+                "columns": ["N", "PSQI Ini.", "PSQI Fin.", "Δ PSQI", "% Fav. PSQI", "ALPS Ini.", "ALPS Fin.", "% Fav. ALPS"],
+                "decimals": [0, 2, 2, 2, 1, 3, 3, 1],
+                "rows": rows,
+                "n_sample": tot_n,
+                "note": "KPI-02: En PSQI es favorable Delta < 0; en ALPS es favorable Delta > 0 (calculado solo sobre participantes con >= 2 mediciones ALPS para evitar sesgo por NULL).",
+            }
+
+        # Reporte 3: Asociacion PSQI-ALPS (KPI-03) y Auditoria de Reglas / IA (KPI-05)
+        cur.execute(
+            f"""
+            SELECT
+                reg.codigo_regla,
+                reg.nombre_regla,
+                reg.severidad,
+                ia.estado_validacion,
+                SUM(f.cantidad_recomendaciones) AS recs,
+                SUM(f.cantidad_alertas_criticas) AS criticas,
+                SUM(f.cantidad_interpretaciones_validadas) AS ia_ok
+            FROM glympho_dw.hecho_recomendacion_ia f
+            JOIN glympho_dw.dim_participante dp ON dp.participante_key = f.participante_key
+            JOIN glympho_dw.dim_regla_decision reg ON reg.regla_decision_key = f.regla_decision_key
+            JOIN glympho_dw.dim_interpretacion_ia ia ON ia.interpretacion_ia_key = f.interpretacion_ia_key
+            {w_part}
+            GROUP BY reg.codigo_regla, reg.nombre_regla, reg.severidad, ia.estado_validacion
+            ORDER BY recs DESC
+            """,
+            p_part,
+        )
+        raw_rec = cur.fetchall()
+        rows = []
+        tot_r = tot_c = tot_ia = 0
+        for r in raw_rec:
+            n_r = int(r["recs"])
+            n_c = int(r["criticas"])
+            n_i = int(r["ia_ok"])
+            pct_c = round(n_c * 100.0 / n_r, 1) if n_r else 0.0
+            rows.append({
+                "type": "item",
+                "label": f"{r['codigo_regla']} · {r['nombre_regla']} ({r['severidad']} / IA: {r['estado_validacion']})",
+                "values": [n_r, n_c, pct_c, n_i],
+                "bad": [False, n_c > 0 and r["severidad"] == "Critica", pct_c > 30.0, False],
+            })
+            tot_r += n_r; tot_c += n_c; tot_ia += n_i
+
+        tpct_c = round(tot_c * 100.0 / tot_r, 1) if tot_r else 0.0
+        rows.append({
+            "type": "total",
+            "label": "Totales de auditoría (KPI-05)",
+            "values": [tot_r, tot_c, tpct_c, tot_ia],
+            "bad": [False, False, tpct_c > 30.0, False],
+        })
 
         return {
-            "id": "habitos",
-            "title": "HÁBITOS DE HIGIENE VS. INDICADORES DE SUEÑO",
-            "subtitle": "Comparativa de indicadores objetivos y PSQI por nivel de hábito reportado",
-            "unit": "Promedio por participante",
-            "group_header": "Promedio del período",
-            "group_start": 1,
-            "group_span": 6,
-            "columns": ["Participantes", "SOL (min)", "WASO (min)", "TST (min)", "SE (%)", "%N3", "PSQI global"],
-            "decimals": [0, 1, 1, 1, 1, 1, 1],
+            "id": "asociacion_reglas",
+            "title": "REPORTE 3 · AUDITORÍA DE REGLAS DETERMINISTAS E IA (KPI-05)",
+            "subtitle": "Disparos del motor determinista if-then y validaciones de Gemini sobre la cohorte",
+            "unit": "Recomendaciones y auditoría",
+            "group_header": "Trazabilidad Reglas / Gemini",
+            "group_start": 0,
+            "group_span": 4,
+            "columns": ["Recomendaciones", "Alertas Críticas", "% Críticas", "IA Aprobadas"],
+            "decimals": [0, 0, 1, 0],
             "rows": rows,
-            "n_sample": n_total,
-            "note": "RR-06. Hechos: fact_sueno_noche y fact_cuestionario · Dimensión: dim_habito. Comparación descriptiva entre grupos (no implica causalidad directa). En rojo: fuera de umbral (SOL > 20, WASO > 40, TST < 420 min, SE < 85%, PSQI > 5).",
+            "n_sample": tot_r,
+            "note": "Hecho: hecho_recomendacion_ia · Dimensiones: dim_regla_decision, dim_interpretacion_ia. Reglas deterministas auditables (sin modelo predictivo).",
         }

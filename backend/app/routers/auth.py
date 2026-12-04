@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from datetime import date
+
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 
@@ -32,7 +34,8 @@ def login(body: LoginRequest):
         with conn.cursor() as cur:
             cur.execute(
                 """
-                SELECT u.id, u.email, u.password_hash, u.nombre_display, u.rol, u.activo, p.codigo AS participante_codigo
+                SELECT u.id, u.email, u.password_hash, u.nombre_display, u.rol, u.activo,
+                       p.codigo_anonimo AS participante_codigo
                 FROM glympho_oltp.usuario u
                 LEFT JOIN glympho_oltp.participante p ON p.usuario_id = u.id
                 WHERE LOWER(u.email) = LOWER(%s)
@@ -68,11 +71,48 @@ def register(body: RegisterRequest):
         raise HTTPException(status_code=400, detail="Sexo debe ser F, M u Otro.")
 
     pw_hash = hash_password(body.password)
+    anio_nac = date.today().year - body.edad
     with get_db_conn() as conn:
         with conn.cursor() as cur:
             cur.execute("SELECT id FROM glympho_oltp.usuario WHERE LOWER(email) = LOWER(%s)", (body.email.strip(),))
             if cur.fetchone():
                 raise HTTPException(status_code=409, detail="El correo ya se encuentra registrado.")
+
+            # Resolver facultad y carrera
+            cur.execute(
+                "SELECT carrera_id FROM glympho_oltp.carrera WHERE LOWER(nombre_carrera) = LOWER(%s)",
+                (body.carrera.strip(),),
+            )
+            car_row = cur.fetchone()
+            if not car_row:
+                cur.execute(
+                    "SELECT facultad_id FROM glympho_oltp.facultad WHERE LOWER(nombre_facultad) = LOWER(%s)",
+                    (body.facultad.strip(),),
+                )
+                fac_row = cur.fetchone()
+                if not fac_row:
+                    cod_fac = "".join(ch for ch in body.facultad.upper() if ch.isalnum())[:10] or "FAC"
+                    cur.execute(
+                        """
+                        INSERT INTO glympho_oltp.facultad (nombre_facultad, codigo_facultad)
+                        VALUES (%s, %s)
+                        ON CONFLICT (codigo_facultad) DO UPDATE SET nombre_facultad = EXCLUDED.nombre_facultad
+                        RETURNING facultad_id
+                        """,
+                        (body.facultad.strip(), cod_fac),
+                    )
+                    fac_row = cur.fetchone()
+                cur.execute(
+                    """
+                    INSERT INTO glympho_oltp.carrera (facultad_id, nombre_carrera)
+                    VALUES (%s, %s)
+                    ON CONFLICT (nombre_carrera) DO UPDATE SET facultad_id = EXCLUDED.facultad_id
+                    RETURNING carrera_id
+                    """,
+                    (fac_row["facultad_id"], body.carrera.strip()),
+                )
+                car_row = cur.fetchone()
+            carrera_id = int(car_row["carrera_id"])
 
             cur.execute(
                 """
@@ -84,24 +124,24 @@ def register(body: RegisterRequest):
             )
             user_id = cur.fetchone()["id"]
 
-            cur.execute("SELECT COALESCE(MAX(id), 0) + 1 AS nxt FROM glympho_oltp.participante")
+            cur.execute("SELECT COALESCE(MAX(participante_id), 0) + 1 AS nxt FROM glympho_oltp.participante")
             nxt = int(cur.fetchone()["nxt"])
             codigo = f"UNT-{nxt:03d}"
 
             cur.execute(
                 """
-                INSERT INTO glympho_oltp.participante (usuario_id, codigo, edad, sexo, facultad, carrera, ciclo)
-                VALUES (%s, %s, %s, %s, %s, %s, %s)
-                RETURNING id
+                INSERT INTO glympho_oltp.participante (usuario_id, carrera_id, codigo_anonimo, sexo, anio_nac, ciclo_academico)
+                VALUES (%s, %s, %s, %s, %s, %s)
+                RETURNING participante_id
                 """,
-                (user_id, codigo, body.edad, body.sexo, body.facultad, body.carrera, body.ciclo),
+                (user_id, carrera_id, codigo, body.sexo, anio_nac, body.ciclo),
             )
-            part_id = cur.fetchone()["id"]
+            part_id = cur.fetchone()["participante_id"]
 
             cur.execute(
                 """
                 INSERT INTO glympho_oltp.consentimiento (participante_id, version_texto, aceptado)
-                VALUES (%s, 'v1.0-UNT-2026', TRUE)
+                VALUES (%s, 'v2.0-UNT-2026', TRUE)
                 """,
                 (part_id,),
             )

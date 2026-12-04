@@ -4,11 +4,11 @@ import csv
 import io
 import json
 import sys
-from datetime import date, time
+from datetime import date
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
@@ -19,350 +19,455 @@ if str(ROOT_DIR) not in sys.path:
 from app.core.config import get_settings
 from app.core.database import get_db_conn
 from app.core.security import get_current_user
-from app.services.rules_engine import evaluate_rules
+from app.services.rules_engine import evaluate_rules, persist_recommendations
 from app.services.s3_service import upload_bytes_to_s3
-from etl.psqi_calculator import compute_ess, compute_objective_kpis, compute_psqi
+from etl.psqi_calculator import compute_dti_alps, compute_psqi
 from etl.run_etl import run_etl
-from etl.validators import REQUIRED_CSV_COLUMNS, validate_csv_records, validate_sleep_night_row
+from etl.validators import REQUIRED_ALPS_CSV_COLUMNS, validate_alps_csv_records
 
 router = APIRouter(prefix="/api/capture", tags=["capture"])
 
 
-class QuestionnairePayload(BaseModel):
+class PsqiCapturePayload(BaseModel):
     participante_codigo: Optional[str] = None
     consentimiento_aceptado: bool = True
-    edad: Optional[int] = Field(default=None, ge=16, le=65)
-    sexo: Optional[str] = None
-    facultad: Optional[str] = None
-    carrera: Optional[str] = None
-    ciclo: Optional[int] = Field(default=None, ge=1, le=12)
-    fecha: date
-    # Habitos
-    pantallas_antes_dormir: str
-    cafeina_nivel: str
-    ejercicio_nivel: str
-    estres_nivel: str
-    regularidad_horarios: str
-    # PSQI
+    fecha_evaluacion: date
     hora_acostarse: str
     minutos_latencia: int = Field(ge=0, le=360)
     hora_levantarse: str
     horas_sueno_real: float = Field(gt=0, le=24)
     psqi_items: Dict[str, int]
-    # ESS (8 situaciones)
-    ess_items: List[int] = Field(min_length=8, max_length=8)
 
 
-class SleepNightPayload(BaseModel):
+class AlpsCapturePayload(BaseModel):
     participante_codigo: Optional[str] = None
-    fecha: date
-    tib_min: float = Field(gt=0, le=1440)
-    tst_min: float = Field(gt=0, le=1440)
-    sol_min: float = Field(ge=0, le=360)
-    despertares: int = Field(ge=0, le=50)
-    min_n1: float = Field(ge=0)
-    min_n2: float = Field(ge=0)
-    min_n3: float = Field(ge=0)
-    min_rem: float = Field(ge=0)
+    fecha_resonancia: date
+    pipeline: str = "FSL / TBSS + ROI manual"
+    roi_descripcion: str = "ROI Esferica 5mm (Fibras Proyeccion y Asociacion)"
+    param_adquisicion: str = "MRI 3T DTI · b=1000 s/mm2 · 64 direcciones"
+    dxx_proy: float = Field(gt=0.05, le=3.0)
+    dxx_asoc: float = Field(gt=0.05, le=3.0)
+    dyy_proy: float = Field(gt=0.05, le=3.0)
+    dzz_asoc: float = Field(gt=0.05, le=3.0)
+    indice_reportado: Optional[float] = Field(default=None, ge=0.5, le=3.0)
 
 
 def _resolve_participante(cur, user, codigo: Optional[str]) -> Dict:
-    target_code = codigo or user.get("participante_codigo")
+    if user["rol"] == "participante":
+        target_code = user.get("participante_codigo")
+    else:
+        target_code = codigo or user.get("participante_codigo")
+
     if target_code:
-        cur.execute("SELECT * FROM glympho_oltp.participante WHERE codigo = %s", (target_code,))
+        cur.execute("SELECT * FROM glympho_oltp.participante WHERE codigo_anonimo = %s", (target_code,))
         row = cur.fetchone()
         if row:
             return row
-    if user["rol"] in ("investigador", "admin"):
-        raise HTTPException(status_code=400, detail="Debe especificar un codigo de participante valido (ej. UNT-001).")
-    raise HTTPException(status_code=404, detail="Participante no encontrado para este usuario.")
+    raise HTTPException(
+        status_code=400 if user["rol"] in ("investigador", "admin", "analista") else 404,
+        detail="Debe indicar un codigo anonimo de participante valido (ej. UNT-001).",
+    )
 
 
-@router.post("/questionnaire")
-def submit_questionnaire(body: QuestionnairePayload, user=Depends(get_current_user)):
+def _eval_and_save_rules_for_participant(
+    cur,
+    participante_id: int,
+    evaluacion_id: Optional[int],
+    alps_id: Optional[int],
+) -> List[Dict]:
+    # Ultimas 2 evaluaciones PSQI
+    cur.execute(
+        """
+        SELECT evaluacion_id, puntaje_global
+        FROM glympho_oltp.evaluacion_psqi
+        WHERE participante_id = %s
+        ORDER BY fecha_evaluacion DESC
+        LIMIT 2
+        """,
+        (participante_id,),
+    )
+    evs = cur.fetchall()
+    psqi_val = int(evs[0]["puntaje_global"]) if evs else None
+    delta_psqi = (int(evs[0]["puntaje_global"]) - int(evs[1]["puntaje_global"])) if len(evs) >= 2 else None
+    ref_ev_id = evaluacion_id or (int(evs[0]["evaluacion_id"]) if evs else None)
+
+    comp_dict: Dict[str, int] = {}
+    if ref_ev_id:
+        cur.execute(
+            """
+            SELECT c.codigo, pc.puntaje
+            FROM glympho_oltp.puntaje_componente_psqi pc
+            JOIN glympho_oltp.componente_psqi c ON c.componente_id = pc.componente_id
+            WHERE pc.evaluacion_id = %s
+            """,
+            (ref_ev_id,),
+        )
+        comp_dict = {r["codigo"]: int(r["puntaje"]) for r in cur.fetchall()}
+
+    # Ultimas 2 mediciones ALPS
+    cur.execute(
+        """
+        SELECT alps_id, indice_alps
+        FROM glympho_oltp.medicion_dti_alps
+        WHERE participante_id = %s
+        ORDER BY fecha_resonancia DESC
+        LIMIT 2
+        """,
+        (participante_id,),
+    )
+    als = cur.fetchall()
+    alps_val = float(als[0]["indice_alps"]) if als else None
+    delta_alps = round(float(als[0]["indice_alps"]) - float(als[1]["indice_alps"]), 4) if len(als) >= 2 else None
+    ref_alps_id = alps_id or (int(als[0]["alps_id"]) if als else None)
+
+    cur.execute("SELECT PERCENTILE_CONT(0.25) WITHIN GROUP (ORDER BY indice_alps) AS p25 FROM glympho_oltp.medicion_dti_alps")
+    p25_r = cur.fetchone()
+    alps_p25 = float(p25_r["p25"]) if p25_r and p25_r["p25"] is not None else 1.30
+
+    cur.execute("SELECT * FROM glympho_oltp.regla_decision WHERE activo = TRUE ORDER BY regla_id")
+    rules = cur.fetchall()
+
+    metrics = {
+        "PSQI": psqi_val,
+        "ALPS": alps_val,
+        "DELTA_PSQI": delta_psqi,
+        "DELTA_ALPS": delta_alps,
+        "ALPS_P25": alps_p25,
+        **comp_dict,
+    }
+    triggered = evaluate_rules(metrics, rules)
+    persist_recommendations(cur, participante_id, ref_ev_id, ref_alps_id, triggered)
+    return triggered
+
+
+@router.post("/psqi")
+def submit_psqi(body: PsqiCapturePayload, user=Depends(get_current_user)):
     if not body.consentimiento_aceptado:
         raise HTTPException(status_code=400, detail="El consentimiento informado es obligatorio.")
-
-    # Validar calculos antes de persistir
     try:
-        psqi_calc = compute_psqi(
+        calc = compute_psqi(
             body.hora_acostarse,
             body.minutos_latencia,
             body.hora_levantarse,
             body.horas_sueno_real,
             body.psqi_items,
         )
-        ess_calc = compute_ess(body.ess_items)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     settings = get_settings()
     with get_db_conn() as conn:
         with conn.cursor() as cur:
-            # Permitir crear nuevo participante anonimizado si investigador/admin registra uno nuevo
-            target_code = body.participante_codigo or user.get("participante_codigo")
-            part = None
-            if target_code:
-                cur.execute("SELECT * FROM glympho_oltp.participante WHERE codigo = %s", (target_code,))
-                part = cur.fetchone()
-
-            if not part and user["rol"] in ("investigador", "admin") and body.facultad and body.carrera:
-                cur.execute("SELECT COALESCE(MAX(id), 0) + 1 AS nxt FROM glympho_oltp.participante")
-                nxt = int(cur.fetchone()["nxt"])
-                new_code = f"UNT-{nxt:03d}"
-                cur.execute(
-                    """
-                    INSERT INTO glympho_oltp.participante (codigo, edad, sexo, facultad, carrera, ciclo)
-                    VALUES (%s, %s, %s, %s, %s, %s)
-                    RETURNING *
-                    """,
-                    (new_code, body.edad or 21, body.sexo or "F", body.facultad, body.carrera, body.ciclo or 5),
-                )
-                part = cur.fetchone()
-                cur.execute(
-                    "INSERT INTO glympho_oltp.consentimiento (participante_id, aceptado) VALUES (%s, TRUE)",
-                    (part["id"],),
-                )
-
-            if not part:
-                raise HTTPException(status_code=404, detail="Participante no encontrado.")
-
-            pid = part["id"]
-            if body.edad and body.facultad and body.carrera and body.ciclo:
-                cur.execute(
-                    """
-                    UPDATE glympho_oltp.participante
-                    SET edad = %s, sexo = COALESCE(%s, sexo), facultad = %s, carrera = %s, ciclo = %s
-                    WHERE id = %s
-                    """,
-                    (body.edad, body.sexo, body.facultad, body.carrera, body.ciclo, pid),
-                )
+            part = _resolve_participante(cur, user, body.participante_codigo)
+            pid = int(part["participante_id"])
 
             cur.execute(
                 """
-                INSERT INTO glympho_oltp.habito_sueno
-                    (participante_id, fecha, pantallas_antes_dormir, cafeina_nivel, ejercicio_nivel, estres_nivel, regularidad_horarios)
-                VALUES (%s, %s, %s, %s, %s, %s, %s)
-                ON CONFLICT (participante_id, fecha) DO UPDATE SET
-                    pantallas_antes_dormir = EXCLUDED.pantallas_antes_dormir,
-                    cafeina_nivel = EXCLUDED.cafeina_nivel,
-                    ejercicio_nivel = EXCLUDED.ejercicio_nivel,
-                    estres_nivel = EXCLUDED.estres_nivel,
-                    regularidad_horarios = EXCLUDED.regularidad_horarios
-                """,
-                (
-                    pid,
-                    body.fecha,
-                    body.pantallas_antes_dormir,
-                    body.cafeina_nivel,
-                    body.ejercicio_nivel,
-                    body.estres_nivel,
-                    body.regularidad_horarios,
-                ),
-            )
-
-            hp, mp = [int(x) for x in body.hora_acostarse.split(":")[:2]]
-            hl, ml = [int(x) for x in body.hora_levantarse.split(":")[:2]]
-            cur.execute(
-                """
-                INSERT INTO glympho_oltp.cuestionario_psqi
-                    (participante_id, fecha, hora_acostarse, minutos_latencia, hora_levantarse, horas_sueno_real)
-                VALUES (%s, %s, %s, %s, %s, %s)
-                ON CONFLICT (participante_id, fecha) DO UPDATE SET
+                INSERT INTO glympho_oltp.evaluacion_psqi (
+                    participante_id, fecha_evaluacion, hora_acostarse, minutos_latencia,
+                    hora_levantarse, horas_sueno_real, eficiencia_habitual_pct,
+                    puntaje_global, es_mal_dormidor, categoria_psqi
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                ON CONFLICT (participante_id, fecha_evaluacion) DO UPDATE SET
                     hora_acostarse = EXCLUDED.hora_acostarse,
                     minutos_latencia = EXCLUDED.minutos_latencia,
                     hora_levantarse = EXCLUDED.hora_levantarse,
-                    horas_sueno_real = EXCLUDED.horas_sueno_real
-                RETURNING id
+                    horas_sueno_real = EXCLUDED.horas_sueno_real,
+                    eficiencia_habitual_pct = EXCLUDED.eficiencia_habitual_pct,
+                    puntaje_global = EXCLUDED.puntaje_global,
+                    es_mal_dormidor = EXCLUDED.es_mal_dormidor,
+                    categoria_psqi = EXCLUDED.categoria_psqi
+                RETURNING evaluacion_id
                 """,
-                (pid, body.fecha, time(hp, mp), body.minutos_latencia, time(hl, ml), body.horas_sueno_real),
+                (
+                    pid,
+                    body.fecha_evaluacion,
+                    body.hora_acostarse,
+                    body.minutos_latencia,
+                    body.hora_levantarse,
+                    body.horas_sueno_real,
+                    calc["eficiencia_habitual_pct"],
+                    calc["psqi_global"],
+                    calc["es_mal_dormidor"],
+                    calc["categoria_psqi"],
+                ),
             )
-            psqi_id = cur.fetchone()["id"]
-            cur.execute("DELETE FROM glympho_oltp.respuesta_psqi WHERE psqi_id = %s", (psqi_id,))
-            for ic, iv in body.psqi_items.items():
+            ev_id = int(cur.fetchone()["evaluacion_id"])
+
+            for code, val in body.psqi_items.items():
                 cur.execute(
-                    "INSERT INTO glympho_oltp.respuesta_psqi (psqi_id, item_codigo, valor) VALUES (%s, %s, %s)",
-                    (psqi_id, ic, int(iv)),
+                    """
+                    INSERT INTO glympho_oltp.respuesta_psqi (evaluacion_id, numero_item, valor_respuesta)
+                    VALUES (%s, %s, %s)
+                    ON CONFLICT (evaluacion_id, numero_item) DO UPDATE SET valor_respuesta = EXCLUDED.valor_respuesta
+                    """,
+                    (ev_id, code, int(val)),
                 )
 
-            cur.execute(
-                """
-                INSERT INTO glympho_oltp.cuestionario_ess (participante_id, fecha)
-                VALUES (%s, %s)
-                ON CONFLICT (participante_id, fecha) DO UPDATE SET fecha = EXCLUDED.fecha
-                RETURNING id
-                """,
-                (pid, body.fecha),
-            )
-            ess_id = cur.fetchone()["id"]
-            cur.execute("DELETE FROM glympho_oltp.respuesta_ess WHERE ess_id = %s", (ess_id,))
-            for idx, val in enumerate(body.ess_items, start=1):
+            cur.execute("SELECT componente_id, codigo FROM glympho_oltp.componente_psqi")
+            comp_map = {r["codigo"]: r["componente_id"] for r in cur.fetchall()}
+            comp_vals = {
+                "C1": int(calc["c1_calidad"]),
+                "C2": int(calc["c2_latencia"]),
+                "C3": int(calc["c3_duracion"]),
+                "C4": int(calc["c4_eficiencia"]),
+                "C5": int(calc["c5_alteraciones"]),
+                "C6": int(calc["c6_medicacion"]),
+                "C7": int(calc["c7_disfuncion"]),
+            }
+            for c_code, c_val in comp_vals.items():
                 cur.execute(
-                    "INSERT INTO glympho_oltp.respuesta_ess (ess_id, situacion_num, valor) VALUES (%s, %s, %s)",
-                    (ess_id, idx, int(val)),
+                    """
+                    INSERT INTO glympho_oltp.puntaje_componente_psqi (evaluacion_id, componente_id, puntaje)
+                    VALUES (%s, %s, %s)
+                    ON CONFLICT (evaluacion_id, componente_id) DO UPDATE SET puntaje = EXCLUDED.puntaje
+                    """,
+                    (ev_id, comp_map[c_code], c_val),
                 )
 
-            cur.execute("SELECT * FROM glympho_oltp.recomendacion_regla WHERE activo = TRUE")
-            rules = cur.fetchall()
+            triggered = _eval_and_save_rules_for_participant(cur, pid, ev_id, None)
         conn.commit()
 
-    etl_res = run_etl(origen="captura_cuestionario", dsn=settings.pg_dsn, participante_id=pid)
-    alerts = evaluate_rules(
-        {"PSQI": psqi_calc["psqi_global"], "ESS": ess_calc["ess_total"]},
-        rules,
-    )
+    etl_res = run_etl(origen="captura_psqi", dsn=settings.pg_dsn, participante_id=pid)
     return {
-        "participante_codigo": part["codigo"],
-        "fecha": str(body.fecha),
-        "psqi": psqi_calc,
-        "ess": ess_calc,
-        "alerts": alerts,
+        "participante_codigo": part["codigo_anonimo"],
+        "evaluacion_id": ev_id,
+        "psqi": calc,
+        "reglas_disparadas": triggered,
         "etl": etl_res,
     }
 
 
-@router.post("/sleep-night")
-def submit_sleep_night(body: SleepNightPayload, user=Depends(get_current_user)):
-    ok, clean, err = validate_sleep_night_row(body.model_dump(), row_index=1)
-    if not ok or clean is None:
-        raise HTTPException(status_code=400, detail=err)
+@router.post("/alps")
+def submit_alps(body: AlpsCapturePayload, user=Depends(get_current_user)):
+    try:
+        calc = compute_dti_alps(
+            body.dxx_proy,
+            body.dxx_asoc,
+            body.dyy_proy,
+            body.dzz_asoc,
+            indice_reportado=body.indice_reportado,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     settings = get_settings()
     with get_db_conn() as conn:
         with conn.cursor() as cur:
             part = _resolve_participante(cur, user, body.participante_codigo)
+            pid = int(part["participante_id"])
+
             cur.execute(
                 """
-                INSERT INTO glympho_oltp.registro_sueno_noche
-                    (participante_id, fecha, tib_min, tst_min, sol_min, despertares,
-                     min_n1, min_n2, min_n3, min_rem, origen)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'manual')
-                ON CONFLICT (participante_id, fecha) DO UPDATE SET
-                    tib_min = EXCLUDED.tib_min,
-                    tst_min = EXCLUDED.tst_min,
-                    sol_min = EXCLUDED.sol_min,
-                    despertares = EXCLUDED.despertares,
-                    min_n1 = EXCLUDED.min_n1,
-                    min_n2 = EXCLUDED.min_n2,
-                    min_n3 = EXCLUDED.min_n3,
-                    min_rem = EXCLUDED.min_rem,
+                INSERT INTO glympho_oltp.protocolo_dti (pipeline, roi_descripcion, param_adquisicion)
+                VALUES (%s, %s, %s)
+                ON CONFLICT (pipeline) DO UPDATE SET
+                    roi_descripcion = EXCLUDED.roi_descripcion,
+                    param_adquisicion = EXCLUDED.param_adquisicion
+                RETURNING protocolo_id
+                """,
+                (body.pipeline.strip(), body.roi_descripcion.strip(), body.param_adquisicion.strip()),
+            )
+            proto_id = int(cur.fetchone()["protocolo_id"])
+
+            cur.execute(
+                """
+                INSERT INTO glympho_oltp.medicion_dti_alps (
+                    participante_id, protocolo_id, fecha_resonancia,
+                    dxx_proy, dxx_asoc, dyy_proy, dzz_asoc,
+                    indice_alps, es_alps_preservado, origen
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 'manual')
+                ON CONFLICT (participante_id, fecha_resonancia) DO UPDATE SET
+                    protocolo_id = EXCLUDED.protocolo_id,
+                    dxx_proy = EXCLUDED.dxx_proy,
+                    dxx_asoc = EXCLUDED.dxx_asoc,
+                    dyy_proy = EXCLUDED.dyy_proy,
+                    dzz_asoc = EXCLUDED.dzz_asoc,
+                    indice_alps = EXCLUDED.indice_alps,
+                    es_alps_preservado = EXCLUDED.es_alps_preservado,
                     origen = 'manual'
+                RETURNING alps_id
                 """,
                 (
-                    part["id"], clean["fecha"], clean["tib_min"], clean["tst_min"],
-                    clean["sol_min"], clean["despertares"], clean["min_n1"],
-                    clean["min_n2"], clean["min_n3"], clean["min_rem"],
+                    pid,
+                    proto_id,
+                    body.fecha_resonancia,
+                    body.dxx_proy,
+                    body.dxx_asoc,
+                    body.dyy_proy,
+                    body.dzz_asoc,
+                    calc["indice_alps"],
+                    calc["es_alps_preservado"],
                 ),
             )
+            alps_id = int(cur.fetchone()["alps_id"])
+            triggered = _eval_and_save_rules_for_participant(cur, pid, None, alps_id)
         conn.commit()
 
-    etl_res = run_etl(origen="captura_noche_manual", dsn=settings.pg_dsn, participante_id=part["id"])
-    kpis = compute_objective_kpis(clean["tib_min"], clean["tst_min"], clean["sol_min"], clean["min_n3"])
-    return {"participante_codigo": part["codigo"], "fecha": str(clean["fecha"]), "kpis": kpis, "etl": etl_res}
-
-
-@router.post("/sleep-csv")
-async def upload_sleep_csv(
-    file: UploadFile = File(...),
-    participante_codigo: Optional[str] = Form(default=None),
-    user=Depends(get_current_user),
-):
-    raw_bytes = await file.read()
-    if not raw_bytes:
-        raise HTTPException(status_code=400, detail="El archivo CSV esta vacio.")
-
-    text = raw_bytes.decode("utf-8-sig", errors="replace")
-    reader = csv.DictReader(io.StringIO(text))
-    if not reader.fieldnames or any(col not in reader.fieldnames for col in REQUIRED_CSV_COLUMNS):
-        raise HTTPException(
-            status_code=400,
-            detail=f"El CSV debe incluir las columnas: {', '.join(REQUIRED_CSV_COLUMNS)}",
-        )
-
-    rows = list(reader)
-    valid_rows, errors = validate_csv_records(rows)
-    settings = get_settings()
-    s3_key = upload_bytes_to_s3(f"csv/{file.filename}", raw_bytes, "text/csv")
-
-    with get_db_conn() as conn:
-        with conn.cursor() as cur:
-            part = _resolve_participante(cur, user, participante_codigo)
-            estado = "procesado" if valid_rows and not errors else ("parcial" if valid_rows else "rechazado")
-
-            cur.execute(
-                """
-                INSERT INTO glympho_oltp.carga_archivo
-                    (participante_id, usuario_id, nombre_archivo, s3_key,
-                     registros_totales, registros_validos, registros_rechazados, estado, detalle_errores)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb)
-                RETURNING id
-                """,
-                (
-                    part["id"], user["id"], file.filename, s3_key,
-                    len(rows), len(valid_rows), len(errors), estado, json.dumps(errors[:30]),
-                ),
-            )
-            carga_id = cur.fetchone()["id"]
-
-            affected_pids = set()
-            for r in valid_rows:
-                target_pid = part["id"]
-                if r.get("codigo_participante"):
-                    cur.execute("SELECT id FROM glympho_oltp.participante WHERE codigo = %s", (r["codigo_participante"],))
-                    found = cur.fetchone()
-                    if found:
-                        target_pid = found["id"]
-                affected_pids.add(target_pid)
-
-                cur.execute(
-                    """
-                    INSERT INTO glympho_oltp.registro_sueno_noche
-                        (participante_id, fecha, tib_min, tst_min, sol_min, despertares,
-                         min_n1, min_n2, min_n3, min_rem, origen, carga_id)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'csv', %s)
-                    ON CONFLICT (participante_id, fecha) DO UPDATE SET
-                        tib_min = EXCLUDED.tib_min,
-                        tst_min = EXCLUDED.tst_min,
-                        sol_min = EXCLUDED.sol_min,
-                        despertares = EXCLUDED.despertares,
-                        min_n1 = EXCLUDED.min_n1,
-                        min_n2 = EXCLUDED.min_n2,
-                        min_n3 = EXCLUDED.min_n3,
-                        min_rem = EXCLUDED.min_rem,
-                        origen = 'csv',
-                        carga_id = EXCLUDED.carga_id
-                    """,
-                    (
-                        target_pid, r["fecha"], r["tib_min"], r["tst_min"], r["sol_min"],
-                        r["despertares"], r["min_n1"], r["min_n2"], r["min_n3"], r["min_rem"], carga_id,
-                    ),
-                )
-        conn.commit()
-
-    single_pid = next(iter(affected_pids)) if len(affected_pids) == 1 else None
-    etl_res = run_etl(origen="carga_csv", dsn=settings.pg_dsn, participante_id=single_pid) if valid_rows else None
+    etl_res = run_etl(origen="captura_alps", dsn=settings.pg_dsn, participante_id=pid)
     return {
-        "carga_id": carga_id,
-        "archivo": file.filename,
-        "participante_codigo": part["codigo"],
-        "estado": estado,
-        "registros_totales": len(rows),
-        "registros_validos": len(valid_rows),
-        "registros_rechazados": len(errors),
-        "errores": errors[:20],
+        "participante_codigo": part["codigo_anonimo"],
+        "alps_id": alps_id,
+        "alps": calc,
+        "reglas_disparadas": triggered,
         "etl": etl_res,
     }
 
 
-@router.get("/csv-template")
-def download_csv_template():
+@router.get("/alps-template")
+def download_alps_template():
     buf = io.StringIO()
     w = csv.writer(buf)
-    w.writerow(REQUIRED_CSV_COLUMNS)
-    w.writerow(["2026-11-25", 480, 420, 18, 2, 25, 220, 88, 87])
-    w.writerow(["2026-11-26", 495, 435, 16, 1, 24, 224, 94, 93])
-    return Response(
-        content=buf.getvalue().encode("utf-8"),
-        media_type="text/csv",
-        headers={"Content-Disposition": "attachment; filename=plantilla_wearable_glymphocare.csv"},
+    w.writerow(
+        [
+            "codigo_anonimo",
+            "fecha_resonancia",
+            "pipeline",
+            "roi_descripcion",
+            "param_adquisicion",
+            "dxx_proy",
+            "dxx_asoc",
+            "dyy_proy",
+            "dzz_asoc",
+            "indice_alps",
+        ]
     )
+    w.writerow(
+        [
+            "UNT-001",
+            "2026-11-26",
+            "FSL / TBSS + ROI manual",
+            "ROI Esferica 5mm (Fibras Proyeccion y Asociacion)",
+            "MRI 3T DTI · b=1000 s/mm2 · 64 direcciones",
+            "0.7120",
+            "0.6980",
+            "0.4520",
+            "0.4480",
+            "1.5667",
+        ]
+    )
+    content = ("\ufeff" + buf.getvalue()).encode("utf-8")
+    return Response(
+        content=content,
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="plantilla_dti_alps_glymphocare.csv"'},
+    )
+
+
+@router.post("/alps-csv")
+async def upload_alps_csv(file: UploadFile = File(...), user=Depends(get_current_user)):
+    raw_bytes = await file.read()
+    try:
+        text = raw_bytes.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = raw_bytes.decode("latin-1")
+
+    reader = csv.DictReader(io.StringIO(text))
+    if not reader.fieldnames:
+        raise HTTPException(status_code=400, detail="CSV vacio o sin encabezados.")
+
+    cols = {c.strip() for c in reader.fieldnames}
+    missing = [c for c in REQUIRED_ALPS_CSV_COLUMNS if c not in cols]
+    if missing:
+        raise HTTPException(status_code=400, detail=f"Faltan columnas requeridas DTI-ALPS: {', '.join(missing)}")
+
+    raw_rows = [dict(r) for r in reader]
+    valid_rows, errors = validate_alps_csv_records(raw_rows)
+    s3_key = upload_bytes_to_s3(f"csv_alps/{file.filename}", raw_bytes, "text/csv")
+
+    inserted = 0
+    touched_pids: set[int] = set()
+    settings = get_settings()
+
+    with get_db_conn() as conn:
+        with conn.cursor() as cur:
+            estado = "procesado" if valid_rows and not errors else ("parcial" if valid_rows else "rechazado")
+            cur.execute(
+                """
+                INSERT INTO glympho_oltp.carga_archivo (
+                    usuario_id, nombre_archivo, s3_key, registros_totales,
+                    registros_validos, registros_rechazados, estado, detalle_errores
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s::jsonb)
+                RETURNING id
+                """,
+                (user["id"], file.filename or "lote_alps.csv", s3_key, len(raw_rows), len(valid_rows), len(errors), estado, json.dumps(errors[:50])),
+            )
+            carga_id = int(cur.fetchone()["id"])
+
+            cur.execute("SELECT participante_id, codigo_anonimo FROM glympho_oltp.participante")
+            part_by_code = {r["codigo_anonimo"]: int(r["participante_id"]) for r in cur.fetchall()}
+
+            for row in valid_rows:
+                codigo = user.get("participante_codigo") if user["rol"] == "participante" else row["codigo_anonimo"]
+                pid = part_by_code.get(codigo or "")
+                if not pid:
+                    errors.append(f"Participante '{row['codigo_anonimo']}' no existe en la cohorte.")
+                    continue
+
+                cur.execute(
+                    """
+                    INSERT INTO glympho_oltp.protocolo_dti (pipeline, roi_descripcion, param_adquisicion)
+                    VALUES (%s, %s, %s)
+                    ON CONFLICT (pipeline) DO UPDATE SET roi_descripcion = EXCLUDED.roi_descripcion
+                    RETURNING protocolo_id
+                    """,
+                    (row["pipeline"], row["roi_descripcion"], row["param_adquisicion"]),
+                )
+                proto_id = int(cur.fetchone()["protocolo_id"])
+
+                cur.execute(
+                    """
+                    INSERT INTO glympho_oltp.medicion_dti_alps (
+                        participante_id, protocolo_id, fecha_resonancia,
+                        dxx_proy, dxx_asoc, dyy_proy, dzz_asoc,
+                        indice_alps, es_alps_preservado, origen, carga_id
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 'csv', %s)
+                    ON CONFLICT (participante_id, fecha_resonancia) DO UPDATE SET
+                        protocolo_id = EXCLUDED.protocolo_id,
+                        dxx_proy = EXCLUDED.dxx_proy,
+                        dxx_asoc = EXCLUDED.dxx_asoc,
+                        dyy_proy = EXCLUDED.dyy_proy,
+                        dzz_asoc = EXCLUDED.dzz_asoc,
+                        indice_alps = EXCLUDED.indice_alps,
+                        es_alps_preservado = EXCLUDED.es_alps_preservado,
+                        origen = 'csv',
+                        carga_id = EXCLUDED.carga_id
+                    RETURNING alps_id
+                    """,
+                    (
+                        pid,
+                        proto_id,
+                        row["fecha_resonancia"],
+                        row["dxx_proy"],
+                        row["dxx_asoc"],
+                        row["dyy_proy"],
+                        row["dzz_asoc"],
+                        row["indice_alps"],
+                        row["es_alps_preservado"],
+                        carga_id,
+                    ),
+                )
+                alps_id = int(cur.fetchone()["alps_id"])
+                _eval_and_save_rules_for_participant(cur, pid, None, alps_id)
+                touched_pids.add(pid)
+                inserted += 1
+
+            cur.execute(
+                """
+                UPDATE glympho_oltp.carga_archivo
+                SET registros_validos = %s, registros_rechazados = %s, detalle_errores = %s::jsonb
+                WHERE id = %s
+                """,
+                (inserted, len(raw_rows) - inserted, json.dumps(errors[:50]), carga_id),
+            )
+        conn.commit()
+
+    etl_res = run_etl(origen=f"csv_alps:{file.filename}", dsn=settings.pg_dsn) if inserted > 0 else None
+    return {
+        "carga_id": carga_id,
+        "registros_totales": len(raw_rows),
+        "registros_validos": inserted,
+        "registros_rechazados": len(raw_rows) - inserted,
+        "errores": errors[:25],
+        "etl": etl_res,
+    }

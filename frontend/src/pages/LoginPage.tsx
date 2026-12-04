@@ -7,8 +7,9 @@ import type { AuthUser } from '../types/glympho';
 
 const FACULTIES: Record<string, string[]> = {
   'Ingeniería': ['Ing. de Sistemas', 'Ing. Industrial', 'Ing. Civil'],
-  'Ciencias Económicas': ['Administración', 'Contabilidad'],
+  'Educación y Ciencias de la Comunicación': ['Educación Secundaria', 'Ciencias de la Comunicación'],
   'Ciencias de la Salud': ['Psicología', 'Enfermería'],
+  'Ciencias Económicas': ['Administración'],
 };
 
 const DEMO_ACCOUNTS = [
@@ -98,13 +99,13 @@ export const LoginPage: React.FC = () => {
       <div className="w-full max-w-[440px] bg-white border border-[#dce2ea] rounded-lg p-6">
         <div className="border-b border-[#eef2f6] pb-4 mb-5">
           <div className="text-[11px] font-semibold uppercase tracking-wider text-[#0f766e]">
-            Universidad Nacional de Trujillo · Ingeniería de Sistemas
+            Universidad Nacional de Trujillo · Inteligencia de Negocios
           </div>
           <h1 className="text-[22px] font-bold text-[#14202b] mt-1">
             Glympho<span className="text-[#0f766e]">Care</span>
           </h1>
           <p className="text-[13px] text-[#5a6877] mt-0.5">
-            Plataforma analítica de higiene del sueño y limpieza cerebral (%N3)
+            Plataforma analítica BI de Calidad del Sueño (PSQI) y Limpieza Cerebral (Índice DTI-ALPS)
           </p>
         </div>
 
@@ -306,7 +307,7 @@ export const LoginPage: React.FC = () => {
 
         <div className="mt-4 pt-3 border-t border-[#eef2f6] flex items-center gap-2 text-[11px] text-[#5a6877]">
           <ShieldCheck size={14} className="text-[#0f766e] shrink-0" />
-          <span>Datos anonimizados por código · Sin diagnóstico médico ni entrenamiento de modelos predictivos.</span>
+          <span>Datos anonimizados por código · Amazon RDS + Reglas Deterministas + Gemini acotado (sin modelos predictivos).</span>
         </div>
       </div>
     </div>

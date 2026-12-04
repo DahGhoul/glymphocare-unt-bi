@@ -1,0 +1,4 @@
+﻿codigo_anonimo,fecha_resonancia,pipeline,roi_descripcion,param_adquisicion,dxx_proy,dxx_asoc,dyy_proy,dzz_asoc,indice_alps
+UNT-001,2026-11-24,FSL / TBSS + ROI manual,ROI Esferica 5mm (Fibras Proyeccion y Asociacion),MRI 3T DTI · b=1000 s/mm2 · 64 direcciones,0.7280,0.7120,0.4490,0.4510,1.6000
+UNT-002,2026-11-24,alps automatizado (GitHub),ROI Atlas JHU-ICBM (Proyeccion/Asociacion Bilateral),MRI 3T DTI · b=1000 s/mm2 · Correccion Eddy/Topup,0.6050,0.5850,0.4780,0.4820,1.2396
+UNT-003,2026-11-24,alps automatizado (GitHub),ROI Atlas JHU-ICBM (Proyeccion/Asociacion Bilateral),MRI 3T DTI · b=1000 s/mm2 · Correccion Eddy/Topup,0.7450,0.7350,0.4460,0.4540,1.6444
