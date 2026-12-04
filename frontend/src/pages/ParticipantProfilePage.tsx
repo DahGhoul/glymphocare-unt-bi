@@ -420,11 +420,16 @@ export const ParticipantProfilePage: React.FC = () => {
 
           {insights.length > 0 && (
             <div className="bg-white border border-[#dce2ea] rounded-lg p-4 mb-4">
-              <div className="flex items-center gap-2 mb-2.5">
-                <Info size={16} className="text-[#0f766e]" />
-                <h2 className="text-[14px] font-semibold text-[#14202b]">
-                  Hallazgos Individuales Automáticos (Diagnóstico BI Longitudinal)
-                </h2>
+              <div className="mb-2.5">
+                <div className="flex items-center gap-2">
+                  <Info size={16} className="text-[#0f766e]" />
+                  <h2 className="text-[14px] font-semibold text-[#14202b]">
+                    Hallazgos e Insights Individuales Automáticos (Diagnóstico BI Longitudinal)
+                  </h2>
+                </div>
+                <p className="text-[12px] text-[#5a6877] mt-0.5">
+                  Evaluación cuantitativa automática generada para cada participante (buen o mal dormidor).
+                </p>
               </div>
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                 {insights.map((ins, i) => (
@@ -452,9 +457,25 @@ export const ParticipantProfilePage: React.FC = () => {
                 Decisiones Automáticas del Motor de Reglas ({alerts.length})
               </h2>
               {alerts.length === 0 ? (
-                <p className="text-[12.5px] text-[#0f766e]">
-                  Sin reglas de riesgo activas para este participante (revisa los Hallazgos Individuales BI superiores para el detalle de subescalas).
-                </p>
+                <div className="p-3 rounded border border-[#bbf7d0] bg-[#ecfdf5]">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[12.5px] font-semibold text-[#14202b]">
+                      <span className="font-mono-num text-[#0f766e] mr-1.5">R-OPT</span>
+                      Perfil en Rango Óptimo — Mantenimiento Preventivo
+                    </span>
+                    <span className="text-[10.5px] font-semibold px-2 py-0.5 rounded border bg-white text-[#15803d] border-[#86efac]">
+                      Sin Riesgo / Óptimo
+                    </span>
+                  </div>
+                  <div className="text-[11px] font-mono-num text-[#166534] mt-1">
+                    PSQI={detail.kpis.PSQI ?? '–'} (&le; 5) · C1–C7 &lt; 2 · ALPS=
+                    {detail.kpis.ALPS != null ? detail.kpis.ALPS.toFixed(3) : '–'} (&ge; P25=
+                    {detail.kpis.ALPS_P25 != null ? detail.kpis.ALPS_P25.toFixed(2) : '–'}) · Sin deterioro reciente
+                  </div>
+                  <p className="text-[12px] text-[#1e293b] mt-1.5 leading-relaxed">
+                    Ninguno de los 6 umbrales clínicos de riesgo fue superado. Se recomienda sostener horarios regulares de sueño, limitar pantallas antes de dormir y mantener seguimiento longitudinal cada 4 semanas.
+                  </p>
+                </div>
               ) : (
                 <div className="space-y-2">
                   {alerts.map((a) => (

@@ -227,7 +227,7 @@ async def generate_ai_interpretation(
     )
 
     candidate_models = []
-    for m in (settings.gemini_model, "gemini-3-flash-preview", "gemini-2.5-flash-lite", "gemini-flash-latest"):
+    for m in (settings.gemini_model, "gemini-3.5-flash", "gemini-3-flash-preview", "gemini-2.5-flash-lite", "gemini-flash-latest"):
         if m and m not in candidate_models:
             candidate_models.append(m)
 

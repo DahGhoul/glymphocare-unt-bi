@@ -20,7 +20,7 @@ class Settings(BaseSettings):
     jwt_secret_key: str = "glymphocare-unt-local-dev-key-2026-g5"
     jwt_expire_minutes: int = 720
     gemini_api_key: str = ""
-    gemini_model: str = "gemini-3-flash-preview"
+    gemini_model: str = "gemini-3.5-flash"
     aws_region: str = "us-east-1"
     aws_s3_bucket: str = ""
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
