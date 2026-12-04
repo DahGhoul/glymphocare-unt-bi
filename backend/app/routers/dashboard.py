@@ -455,10 +455,75 @@ def compute_executive_payload(conn, filters: Dict[str, Any]) -> Dict[str, Any]:
     crit_recs = int(r_rec["total_criticas"])
     tasa_criticas = round(crit_recs * 100.0 / tot_recs, 1) if tot_recs else None
 
+    # Componente C1-C7 mas alterado bajo los mismos filtros
+    top_comp = None
+    with conn.cursor() as cur2:
+        w_comp, p_comp = _where_psqi({k: v for k, v in filters.items() if k != "categoria_psqi"})
+        cur2.execute(
+            f"""
+            SELECT dc.codigo, dc.nombre_componente,
+                   ROUND(AVG(hd.puntaje_componente_psqi)::numeric, 2) AS prom,
+                   ROUND(AVG(hd.indicador_componente_alterado)*100.0, 1) AS pct_alt
+            FROM glympho_dw.hecho_detalle_componente_psqi hd
+            JOIN glympho_dw.dim_componente_psqi dc ON dc.componente_psqi_key = hd.componente_psqi_key
+            JOIN glympho_dw.dim_tiempo dt ON dt.tiempo_key = hd.tiempo_key
+            JOIN glympho_dw.dim_participante dp ON dp.participante_key = hd.participante_key
+            {w_comp}
+            GROUP BY dc.codigo, dc.nombre_componente
+            ORDER BY pct_alt DESC, prom DESC
+            LIMIT 1
+            """,
+            p_comp,
+        )
+        top_comp = cur2.fetchone()
+
+    insights: List[Dict[str, str]] = []
+    if len(by_facultad) >= 2:
+        worst_f = max(by_facultad, key=lambda x: x["tasa_mala_calidad_pct"] or 0)
+        best_f = min(by_facultad, key=lambda x: x["tasa_mala_calidad_pct"] or 100)
+        insights.append({
+            "titulo": "Comparativa entre Facultades UNT (KPI-01)",
+            "detalle": (
+                f"{worst_f['facultad']} concentra la mayor proporción de malos dormidores ({worst_f['tasa_mala_calidad_pct']}%, "
+                f"ALPS prom. {worst_f['alps_promedio'] or '–'}), frente a {best_f['facultad']} ({best_f['tasa_mala_calidad_pct']}%, "
+                f"ALPS prom. {best_f['alps_promedio'] or '–'})."
+            ),
+            "tipo": "warn",
+        })
+    if top_comp:
+        insights.append({
+            "titulo": f"Componente PSQI más deteriorado: {top_comp['codigo']} ({top_comp['nombre_componente']})",
+            "detalle": (
+                f"El {float(top_comp['pct_alt']):.1f}% de evaluaciones supera el umbral de alteración (>= 2/3) "
+                f"con media de {float(top_comp['prom']):.2f}/3, explicando el mayor peso sobre el puntaje global."
+            ),
+            "tipo": "crit" if float(top_comp["pct_alt"]) >= 40 else "info",
+        })
+    if assoc["spearman_rho"] is not None:
+        insights.append({
+            "titulo": "Asociación Descriptiva PSQI vs. DTI-ALPS (KPI-03)",
+            "detalle": (
+                f"Correlación Spearman rho = {assoc['spearman_rho']} (p = {assoc['spearman_p']}) en n = {assoc['n']} pares: "
+                f"los buenos dormidores (<=5) registran ALPS promedio {mean_good or '–'} vs. {mean_poor or '–'} en malos dormidores "
+                f"(brecha de {brecha_kpi03 or '–'})."
+            ),
+            "tipo": "crit" if (brecha_kpi03 or 0) >= 0.15 else "info",
+        })
+    if seg_psqi > 0:
+        insights.append({
+            "titulo": "Seguimiento Longitudinal Individual (KPI-02)",
+            "detalle": (
+                f"El {tasa_fav_psqi}% ({fav_psqi}/{seg_psqi}) redujo su PSQI respecto a su medición previa, mientras que el "
+                f"{tasa_fav_alps or 0}% ({fav_alps}/{seg_alps} seguimientos con >=2 MRI-DTI) incrementó su índice DTI-ALPS."
+            ),
+            "tipo": "ok" if (tasa_fav_psqi or 0) >= 70 else "info",
+        })
+
     return {
         "n_participantes": max(int(r_psqi["n_part_psqi"]), int(r_alps["n_part_alps"])),
         "total_evaluaciones_psqi": tot_evals,
         "total_mediciones_alps": tot_alps,
+        "insights": insights,
         "kpis": {
             "kpi_01": {
                 "codigo": "KPI-01",
@@ -1021,15 +1086,17 @@ def compute_participant_detail(conn, codigo: str) -> Dict[str, Any]:
             for r in psqi_rows
         ]
 
-        # Serie temporal DTI-ALPS
+        # Serie temporal DTI-ALPS con difusividades crudas de OLTP
         cur.execute(
             """
             SELECT dt.fecha, a.difusividad_perivascular_x, a.difusividad_referencia_yz,
                    a.indice_dti_alps, a.indicador_alps_preservado, a.delta_alps_individual,
-                   a.indicador_evolucion_favorable_alps, droi.pipeline, droi.roi_descripcion
+                   a.indicador_evolucion_favorable_alps, droi.pipeline, droi.roi_descripcion,
+                   o.dxx_proy, o.dxx_asoc, o.dyy_proy, o.dzz_asoc
             FROM glympho_dw.hecho_limpieza_cerebral_alps a
             JOIN glympho_dw.dim_tiempo dt ON dt.tiempo_key = a.tiempo_key
             JOIN glympho_dw.dim_neuroimagen_roi droi ON droi.neuroimagen_roi_key = a.neuroimagen_roi_key
+            LEFT JOIN glympho_oltp.medicion_dti_alps o ON o.alps_id = a.alps_id_oltp
             WHERE a.participante_key = %s
             ORDER BY dt.fecha ASC
             """,
@@ -1038,6 +1105,10 @@ def compute_participant_detail(conn, codigo: str) -> Dict[str, Any]:
         alps_history = [
             {
                 "fecha": r["fecha"].isoformat(),
+                "dxx_proy": float(r["dxx_proy"]) if r["dxx_proy"] is not None else None,
+                "dxx_asoc": float(r["dxx_asoc"]) if r["dxx_asoc"] is not None else None,
+                "dyy_proy": float(r["dyy_proy"]) if r["dyy_proy"] is not None else None,
+                "dzz_asoc": float(r["dzz_asoc"]) if r["dzz_asoc"] is not None else None,
                 "dif_x": float(r["difusividad_perivascular_x"]),
                 "dif_yz": float(r["difusividad_referencia_yz"]),
                 "indice_alps": float(r["indice_dti_alps"]),
@@ -1075,17 +1146,15 @@ def compute_participant_detail(conn, codigo: str) -> Dict[str, Any]:
         alps_p25 = float(p25_row["p25"]) if p25_row and p25_row["p25"] is not None else 1.30
 
         last_psqi_val = psqi_history[-1]["psqi_global"] if psqi_history else None
-        last_delta_psqi = (
-            (psqi_history[-1]["psqi_global"] - psqi_history[0]["psqi_global"])
-            if len(psqi_history) >= 2
-            else None
-        )
+        last_psqi_cat = psqi_history[-1]["categoria_psqi"] if psqi_history else None
+        last_delta_psqi = psqi_history[-1]["delta_psqi"] if psqi_history else None
+        if last_delta_psqi is None and len(psqi_history) >= 2:
+            last_delta_psqi = psqi_history[-1]["psqi_global"] - psqi_history[-2]["psqi_global"]
+
         last_alps_val = alps_history[-1]["indice_alps"] if alps_history else None
-        last_delta_alps = (
-            round(alps_history[-1]["indice_alps"] - alps_history[0]["indice_alps"], 4)
-            if len(alps_history) >= 2
-            else None
-        )
+        last_delta_alps = alps_history[-1]["delta_alps"] if alps_history else None
+        if last_delta_alps is None and len(alps_history) >= 2:
+            last_delta_alps = round(alps_history[-1]["indice_alps"] - alps_history[-2]["indice_alps"], 4)
 
         metrics_for_rules = {
             "PSQI": last_psqi_val,
@@ -1097,11 +1166,61 @@ def compute_participant_detail(conn, codigo: str) -> Dict[str, Any]:
         }
         alerts = evaluate_rules(metrics_for_rules, rules)
 
+        # Hallazgos individuales estructurados (incluso cuando no hay alertas de riesgo)
+        individual_insights: List[Dict[str, str]] = []
+        if last_psqi_val is not None:
+            psqi_ini = psqi_history[0]["psqi_global"]
+            individual_insights.append({
+                "titulo": f"Categoría PSQI Vigente: {last_psqi_cat}",
+                "detalle": (
+                    f"Inició en {psqi_ini}/21 pts y cerró en {last_psqi_val}/21 pts "
+                    + (
+                        f"(Δ último corte = {last_delta_psqi:+d} pts: evolución favorable)."
+                        if (last_delta_psqi or 0) < 0
+                        else f"(Δ último corte = {last_delta_psqi:+d} pts: deterioro respecto al corte previo)."
+                        if (last_delta_psqi or 0) > 0
+                        else "(sin variación en el último corte)."
+                    )
+                ),
+                "tipo": "ok" if last_psqi_val <= 5 else ("crit" if last_psqi_val >= 11 else "warn"),
+            })
+        if c1_c7_comparison:
+            diffs = [
+                (c, (c["actual"] or 0) - (c["inicial"] or 0))
+                for c in c1_c7_comparison
+                if c["inicial"] is not None and c["actual"] is not None
+            ]
+            improved = [f"{c['codigo']} ({c['inicial']}->{c['actual']})" for c, d in diffs if d < 0]
+            worsened = [f"{c['codigo']} ({c['inicial']}->{c['actual']})" for c, d in diffs if d > 0]
+            elevated = [f"{c['codigo']}={c['actual']}/3" for c in c1_c7_comparison if (c["actual"] or 0) >= 2]
+            individual_insights.append({
+                "titulo": "Cambio por Componentes PSQI (C1–C7)",
+                "detalle": (
+                    (f"Mejoraron: {', '.join(improved)}. " if improved else "")
+                    + (f"Empeoraron: {', '.join(worsened)}. " if worsened else "")
+                    + (f"Críticos actuales (>=2): {', '.join(elevated)}." if elevated else "Sin componentes críticos (>=2) en el último corte.")
+                ).strip(),
+                "tipo": "warn" if worsened or elevated else "ok",
+            })
+        if last_alps_val is not None:
+            individual_insights.append({
+                "titulo": f"Función Glinfática DTI-ALPS: {'Preservada' if last_alps_val >= 1.30 else 'Por debajo de meta'}",
+                "detalle": (
+                    f"Último índice {last_alps_val:.4f} vs. umbral preservado 1.3000 y P25 de cohorte ({alps_p25:.4f}). "
+                    + (
+                        f"Cambio entre resonancias: ΔALPS = {last_delta_alps:+.4f}."
+                        if last_delta_alps is not None
+                        else "Participante con medición única MRI-DTI (sin ΔALPS por diseño NULL-safe de KPI-02)."
+                    )
+                ),
+                "tipo": "ok" if last_alps_val >= 1.30 else "crit",
+            })
+
         # Historial de recomendaciones e interpretaciones Gemini persistidas
         cur.execute(
             """
             SELECT i.interpretacion_id, i.modelo_llm, i.nivel_resumen, i.estado_validacion,
-                   i.resumen_texto, i.fecha_generacion
+                   i.resumen_texto, i.payload_resumen_json, i.fecha_generacion
             FROM glympho_oltp.interpretacion_gemini i
             WHERE i.participante_id = %s
             ORDER BY i.fecha_generacion DESC
@@ -1109,13 +1228,18 @@ def compute_participant_detail(conn, codigo: str) -> Dict[str, Any]:
             """,
             (pid,),
         )
-        ai_history = [
-            {
-                **r,
+        ai_history = []
+        for r in cur.fetchall():
+            pj = r["payload_resumen_json"] or {}
+            ai_history.append({
+                "interpretacion_id": r["interpretacion_id"],
+                "modelo_llm": r["modelo_llm"],
+                "nivel_resumen": r["nivel_resumen"],
+                "estado_validacion": r["estado_validacion"],
+                "resumen_texto": r["resumen_texto"],
+                "structured": pj.get("structured"),
                 "fecha_generacion": r["fecha_generacion"].isoformat(),
-            }
-            for r in cur.fetchall()
-        ]
+            })
 
     return {
         "participante": {
@@ -1127,6 +1251,7 @@ def compute_participant_detail(conn, codigo: str) -> Dict[str, Any]:
             "ciclo": int(part["ciclo_academico"]),
             "carrera": part["carrera"],
             "facultad": part["facultad"],
+            "categoria_psqi": last_psqi_cat,
         },
         "kpis": {
             "PSQI": last_psqi_val,
@@ -1139,6 +1264,7 @@ def compute_participant_detail(conn, codigo: str) -> Dict[str, Any]:
         "c1_c7_comparison": c1_c7_comparison,
         "psqi_history": psqi_history,
         "alps_history": alps_history,
+        "individual_insights": individual_insights,
         "alerts": alerts,
         "ai_history": ai_history,
     }

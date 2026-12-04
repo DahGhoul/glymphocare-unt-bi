@@ -14,6 +14,7 @@ if str(ROOT_DIR) not in sys.path:
 from app.core.config import get_settings
 from app.core.database import get_db_conn
 from app.core.security import require_roles
+from app.services.rules_engine import reevaluate_all_participants
 from etl.run_etl import run_etl
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
@@ -47,12 +48,35 @@ class AiConfigPayload(BaseModel):
 def list_rules(user=Depends(admin_only)):
     with get_db_conn() as conn:
         with conn.cursor() as cur:
-            cur.execute("SELECT * FROM glympho_oltp.regla_decision ORDER BY regla_id")
+            cur.execute(
+                """
+                SELECT r.*,
+                       COUNT(rec.recomendacion_id) AS disparos_activos
+                FROM glympho_oltp.regla_decision r
+                LEFT JOIN glympho_oltp.recomendacion_generada rec ON rec.regla_id = r.regla_id
+                GROUP BY r.regla_id
+                ORDER BY r.regla_id
+                """
+            )
             rows = cur.fetchall()
     return [
-        {**r, "umbral_valor": float(r["umbral_valor"]), "actualizado_en": r["actualizado_en"].isoformat()}
+        {
+            **r,
+            "umbral_valor": float(r["umbral_valor"]),
+            "disparos_activos": int(r["disparos_activos"]),
+            "actualizado_en": r["actualizado_en"].isoformat(),
+        }
         for r in rows
     ]
+
+
+@router.post("/rules/reevaluate")
+def trigger_rule_reevaluation(user=Depends(admin_only)):
+    settings = get_settings()
+    with get_db_conn() as conn:
+        res = reevaluate_all_participants(conn)
+    etl_res = run_etl(origen=f"admin_reevaluate:{user['email']}", dsn=settings.pg_dsn)
+    return {**res, "etl": etl_res}
 
 
 @router.post("/rules")
@@ -83,7 +107,8 @@ def create_rule(body: RulePayload, user=Depends(admin_only)):
                 ),
             )
             created = cur.fetchone()
-        conn.commit()
+        reevaluate_all_participants(conn)
+    run_etl(origen=f"admin_rule_create:{user['email']}", dsn=get_settings().pg_dsn)
     return {**created, "umbral_valor": float(created["umbral_valor"]), "actualizado_en": created["actualizado_en"].isoformat()}
 
 
@@ -117,9 +142,13 @@ def update_rule(regla_id: int, body: RulePayload, user=Depends(admin_only)):
                 ),
             )
             updated = cur.fetchone()
-        conn.commit()
+        if updated:
+            reevaluate_all_participants(conn)
+        else:
+            conn.commit()
     if not updated:
         raise HTTPException(status_code=404, detail="Regla no encontrada.")
+    run_etl(origen=f"admin_rule_update:{user['email']}", dsn=get_settings().pg_dsn)
     return {**updated, "umbral_valor": float(updated["umbral_valor"]), "actualizado_en": updated["actualizado_en"].isoformat()}
 
 
@@ -129,9 +158,13 @@ def delete_rule(regla_id: int, user=Depends(admin_only)):
         with conn.cursor() as cur:
             cur.execute("DELETE FROM glympho_oltp.regla_decision WHERE regla_id = %s RETURNING regla_id", (regla_id,))
             deleted = cur.fetchone()
-        conn.commit()
+        if deleted:
+            reevaluate_all_participants(conn)
+        else:
+            conn.commit()
     if not deleted:
         raise HTTPException(status_code=404, detail="Regla no encontrada.")
+    run_etl(origen=f"admin_rule_delete:{user['email']}", dsn=get_settings().pg_dsn)
     return {"deleted": regla_id}
 
 

@@ -73,6 +73,38 @@ export const DataCapturePage: React.FC = () => {
   const liveAlpsPreview =
     dyyProy + dzzAsoc > 0 ? ((dxxProy + dxxAsoc) / 2 / ((dyyProy + dzzAsoc) / 2)).toFixed(4) : '–';
 
+  const livePsqiPreview = (() => {
+    const recode06 = (t: number) => (t === 0 ? 0 : t <= 2 ? 1 : t <= 4 ? 2 : 3);
+    const c1 = items['6'] ?? 0;
+    const latScore = latencia <= 15 ? 0 : latencia <= 30 ? 1 : latencia <= 60 ? 2 : 3;
+    const c2 = recode06(latScore + (items['5a'] ?? 0));
+    const c3 = horasReal > 7 ? 0 : horasReal >= 6 ? 1 : horasReal >= 5 ? 2 : 3;
+    const [bh, bm] = (horaAcostarse || '23:30').split(':').map(Number);
+    const [wh, wm] = (horaLevantarse || '06:30').split(':').map(Number);
+    let diffMin = (wh || 0) * 60 + (wm || 0) - ((bh || 0) * 60 + (bm || 0));
+    if (diffMin <= 0) diffMin += 24 * 60;
+    const tib = diffMin / 60;
+    const effPct = tib > 0 ? (horasReal / tib) * 100 : 0;
+    const c4 = effPct >= 85 ? 0 : effPct >= 75 ? 1 : effPct >= 65 ? 2 : 3;
+    const c5Sum = ['b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j'].reduce(
+      (acc, ch) => acc + (items[`5${ch}`] ?? 0),
+      0
+    );
+    const c5 = c5Sum === 0 ? 0 : c5Sum <= 9 ? 1 : c5Sum <= 18 ? 2 : 3;
+    const c6 = items['7'] ?? 0;
+    const c7 = recode06((items['8'] ?? 0) + (items['9'] ?? 0));
+    const total = c1 + c2 + c3 + c4 + c5 + c6 + c7;
+    const cat =
+      total <= 5
+        ? 'Buena calidad (0-5)'
+        : total <= 10
+        ? 'Mala calidad leve/moderada (6-10)'
+        : total <= 15
+        ? 'Bastante mala (11-15)'
+        : 'Mala calidad severa (16-21)';
+    return { c1, c2, c3, c4, c5, c6, c7, total, effPct: effPct.toFixed(1), cat, isMal: total > 5 };
+  })();
+
   const handleSubmitPsqi = async (e: React.FormEvent) => {
     e.preventDefault();
     setPsqiErr('');
@@ -251,6 +283,25 @@ export const DataCapturePage: React.FC = () => {
             <input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} className="accent-[#0f766e]" />
             Confirmo consentimiento informado para el registro anonimizado de esta evaluación PSQI.
           </label>
+
+          <div className="p-3 rounded-lg border border-[#dce2ea] bg-[#f8fafc] flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <div className="text-[11px] font-semibold uppercase tracking-wide text-[#5a6877]">
+                Vista previa en tiempo real (Algoritmo Buysse et al., 1989)
+              </div>
+              <div className="font-mono-num text-[12px] text-[#14202b] mt-0.5">
+                C1={livePsqiPreview.c1} · C2={livePsqiPreview.c2} · C3={livePsqiPreview.c3} · C4={livePsqiPreview.c4} ({livePsqiPreview.effPct}%) · C5={livePsqiPreview.c5} · C6={livePsqiPreview.c6} · C7={livePsqiPreview.c7}
+              </div>
+            </div>
+            <div className="text-right">
+              <span className={`font-mono-num text-[18px] font-bold ${livePsqiPreview.isMal ? 'text-[#b91c1c]' : 'text-[#0f766e]'}`}>
+                Global: {livePsqiPreview.total} / 21
+              </span>
+              <div className={`text-[11.5px] font-semibold ${livePsqiPreview.isMal ? 'text-[#b91c1c]' : 'text-[#0f766e]'}`}>
+                {livePsqiPreview.cat}
+              </div>
+            </div>
+          </div>
 
           {psqiErr && <div className="p-2.5 rounded bg-[#fef2f2] border border-[#fecaca] text-[#b91c1c] text-[12.5px]">{psqiErr}</div>}
 

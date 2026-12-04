@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { RefreshCw, Save, Trash2, Plus } from 'lucide-react';
+import { RefreshCw, Save, Trash2, Plus, Pencil, Check, X, Play } from 'lucide-react';
 import { apiFetch } from '../services/api';
 
 export const AdminPage: React.FC = () => {
@@ -11,6 +11,13 @@ export const AdminPage: React.FC = () => {
   const [geminiKey, setGeminiKey] = useState('');
   const [msg, setMsg] = useState('');
   const [etlRunning, setEtlRunning] = useState(false);
+  const [reevalRunning, setReevalRunning] = useState(false);
+
+  // Edición inline de regla
+  const [editingRuleId, setEditingRuleId] = useState<number | null>(null);
+  const [editVal, setEditVal] = useState<number>(0);
+  const [editSev, setEditSev] = useState<string>('Moderada');
+  const [editText, setEditText] = useState<string>('');
 
   // Nueva regla simple
   const [newCode, setNewCode] = useState('R-CUSTOM-01');
@@ -34,12 +41,59 @@ export const AdminPage: React.FC = () => {
   }, []);
 
   const handleToggleRule = async (r: any) => {
-    await apiFetch(`/api/admin/rules/${r.regla_id}`, {
-      method: 'PUT',
-      body: JSON.stringify({ ...r, activo: !r.activo }),
-    });
-    setMsg(`Regla ${r.codigo_regla} actualizada.`);
-    loadAll();
+    setReevalRunning(true);
+    try {
+      await apiFetch(`/api/admin/rules/${r.regla_id}`, {
+        method: 'PUT',
+        body: JSON.stringify({ ...r, activo: !r.activo }),
+      });
+      setMsg(`Regla ${r.codigo_regla} actualizada y cohorte re-evaluada.`);
+      loadAll();
+    } finally {
+      setReevalRunning(false);
+    }
+  };
+
+  const startEditRule = (r: any) => {
+    setEditingRuleId(r.regla_id);
+    setEditVal(Number(r.umbral_valor));
+    setEditSev(r.severidad);
+    setEditText(r.texto_recomendacion);
+  };
+
+  const handleSaveRuleEdit = async (r: any) => {
+    setReevalRunning(true);
+    try {
+      const updatedCond = `${r.kpi_objetivo} ${r.operador} ${editVal}`;
+      await apiFetch(`/api/admin/rules/${r.regla_id}`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          ...r,
+          umbral_valor: editVal,
+          umbral_condicion: r.codigo_regla === 'R-EVOL-NEG' ? r.umbral_condicion : updatedCond,
+          severidad: editSev,
+          texto_recomendacion: editText,
+        }),
+      });
+      setEditingRuleId(null);
+      setMsg(`Regla ${r.codigo_regla} editada y cohorte re-evaluada automáticamente.`);
+      loadAll();
+    } finally {
+      setReevalRunning(false);
+    }
+  };
+
+  const handleReevaluateAll = async () => {
+    setReevalRunning(true);
+    try {
+      const res = await apiFetch<any>('/api/admin/rules/reevaluate', { method: 'POST' });
+      setMsg(
+        `Reglas re-evaluadas en ${res.participantes} participantes: ${res.disparos} disparos activos (ALPS P25=${res.alps_p25}, ETL #${res.etl?.log_id}).`
+      );
+      loadAll();
+    } finally {
+      setReevalRunning(false);
+    }
   };
 
   const handleCreateRule = async (e: React.FormEvent) => {
@@ -113,15 +167,26 @@ export const AdminPage: React.FC = () => {
             Configura umbrales clínicos en <span className="font-mono-num">regla_decision</span>, audita interpretaciones Gemini y ejecuta el ETL sobre Amazon RDS.
           </p>
         </div>
-        <button
-          type="button"
-          disabled={etlRunning}
-          onClick={handleRunEtl}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded bg-[#0f766e] hover:bg-[#0d625b] text-white text-[13px] font-semibold cursor-pointer disabled:opacity-60"
-        >
-          <RefreshCw size={14} className={etlRunning ? 'animate-spin' : ''} />
-          {etlRunning ? 'Ejecutando ETL...' : 'Ejecutar ETL Manual'}
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={reevalRunning}
+            onClick={handleReevaluateAll}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded bg-[#3b4990] hover:bg-[#2f3b76] text-white text-[13px] font-semibold cursor-pointer disabled:opacity-60"
+          >
+            <Play size={14} />
+            {reevalRunning ? 'Re-evaluando...' : 'Re-evaluar reglas en cohorte'}
+          </button>
+          <button
+            type="button"
+            disabled={etlRunning}
+            onClick={handleRunEtl}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded bg-[#0f766e] hover:bg-[#0d625b] text-white text-[13px] font-semibold cursor-pointer disabled:opacity-60"
+          >
+            <RefreshCw size={14} className={etlRunning ? 'animate-spin' : ''} />
+            {etlRunning ? 'Ejecutando ETL...' : 'Ejecutar ETL Manual'}
+          </button>
+        </div>
       </div>
 
       {msg && (
@@ -140,42 +205,136 @@ export const AdminPage: React.FC = () => {
               <tr className="bg-[#f8fafc] border-b border-[#dce2ea] text-left text-[11px] uppercase text-[#5a6877]">
                 <th className="py-2 px-2">Código</th>
                 <th className="py-2 px-2">Regla / Condición</th>
-                <th className="py-2 px-2">Severidad</th>
+                <th className="py-2 px-2">Severidad / Umbral</th>
                 <th className="py-2 px-2">Recomendación</th>
-                <th className="py-2 px-2 text-right">Estado / Acción</th>
+                <th className="py-2 px-2 text-right">Casos / Acción</th>
               </tr>
             </thead>
             <tbody>
-              {rules.map((r) => (
-                <tr key={r.regla_id} className="border-b border-[#f1f5f9]">
-                  <td className="py-2 px-2 font-mono-num font-semibold text-[#0f766e] whitespace-nowrap">{r.codigo_regla}</td>
-                  <td className="py-2 px-2">
-                    <div className="font-semibold text-[#14202b]">{r.nombre_regla}</div>
-                    <div className="text-[11px] font-mono-num text-[#5a6877]">{r.umbral_condicion}</div>
-                  </td>
-                  <td className="py-2 px-2">{r.severidad}</td>
-                  <td className="py-2 px-2 text-[#334155] max-w-[360px]">{r.texto_recomendacion}</td>
-                  <td className="py-2 px-2 text-right whitespace-nowrap space-x-2">
-                    <button
-                      type="button"
-                      onClick={() => handleToggleRule(r)}
-                      className={`px-2 py-0.5 rounded text-[11px] font-semibold border cursor-pointer ${
-                        r.activo ? 'bg-[#ecfdf5] text-[#15803d] border-[#bbf7d0]' : 'bg-[#f1f5f9] text-[#5a6877] border-[#dce2ea]'
-                      }`}
-                    >
-                      {r.activo ? 'Activa' : 'Inactiva'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteRule(r.regla_id)}
-                      className="text-[#b91c1c] hover:underline cursor-pointer"
-                      title="Eliminar regla"
-                    >
-                      <Trash2 size={14} className="inline" />
-                    </button>
-                  </td>
-                </tr>
-              ))}
+              {rules.map((r) => {
+                const isEditing = editingRuleId === r.regla_id;
+                return (
+                  <tr key={r.regla_id} className="border-b border-[#f1f5f9] align-top">
+                    <td className="py-2 px-2 font-mono-num font-semibold text-[#0f766e] whitespace-nowrap">
+                      {r.codigo_regla}
+                    </td>
+                    <td className="py-2 px-2">
+                      <div className="font-semibold text-[#14202b]">{r.nombre_regla}</div>
+                      <div className="text-[11px] font-mono-num text-[#5a6877]">{r.umbral_condicion}</div>
+                      {r.referencia_cientifica && (
+                        <div className="text-[10.5px] text-[#64748b] mt-0.5">{r.referencia_cientifica}</div>
+                      )}
+                    </td>
+                    <td className="py-2 px-2 whitespace-nowrap">
+                      {isEditing ? (
+                        <div className="space-y-1">
+                          <select
+                            value={editSev}
+                            onChange={(e) => setEditSev(e.target.value)}
+                            className="block text-[11.5px] border border-[#dce2ea] rounded px-1.5 py-0.5 bg-white"
+                          >
+                            <option value="Informativa">Informativa</option>
+                            <option value="Moderada">Moderada</option>
+                            <option value="Critica">Critica</option>
+                          </select>
+                          <div className="flex items-center gap-1 text-[11px] font-mono-num text-[#5a6877]">
+                            <span>{r.kpi_objetivo} {r.operador}</span>
+                            <input
+                              type="number"
+                              step="0.01"
+                              value={editVal}
+                              onChange={(e) => setEditVal(Number(e.target.value))}
+                              className="w-16 px-1.5 py-0.5 border border-[#0f766e] rounded text-[#14202b]"
+                            />
+                          </div>
+                        </div>
+                      ) : (
+                        <div>
+                          <span className={`inline-block text-[11px] font-semibold px-2 py-0.5 rounded border ${
+                            r.severidad === 'Critica'
+                              ? 'bg-[#fef2f2] text-[#b91c1c] border-[#fecaca]'
+                              : r.severidad === 'Moderada'
+                              ? 'bg-[#fffbeb] text-[#b45309] border-[#fde68a]'
+                              : 'bg-[#eef2ff] text-[#3b4990] border-[#c7d2fe]'
+                          }`}>
+                            {r.severidad}
+                          </span>
+                          <div className="text-[10.5px] font-mono-num text-[#5a6877] mt-1">
+                            Umbral: {r.umbral_valor}
+                          </div>
+                        </div>
+                      )}
+                    </td>
+                    <td className="py-2 px-2 text-[#334155] max-w-[360px]">
+                      {isEditing ? (
+                        <textarea
+                          rows={2}
+                          value={editText}
+                          onChange={(e) => setEditText(e.target.value)}
+                          className="w-full px-2 py-1 text-[12px] border border-[#0f766e] rounded"
+                        />
+                      ) : (
+                        r.texto_recomendacion
+                      )}
+                    </td>
+                    <td className="py-2 px-2 text-right whitespace-nowrap">
+                      <div className="font-mono-num text-[11px] font-semibold text-[#14202b] mb-1">
+                        {r.disparos_activos ?? 0} disparos
+                      </div>
+                      <div className="inline-flex items-center gap-1.5">
+                        {isEditing ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => handleSaveRuleEdit(r)}
+                              className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded bg-[#0f766e] text-white text-[11px] font-semibold cursor-pointer"
+                              title="Guardar cambios y re-evaluar"
+                            >
+                              <Check size={12} /> Guardar
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setEditingRuleId(null)}
+                              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-[#dce2ea] text-[#5a6877] text-[11px] cursor-pointer"
+                              title="Cancelar"
+                            >
+                              <X size={12} />
+                            </button>
+                          </>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => handleToggleRule(r)}
+                              className={`px-2 py-0.5 rounded text-[11px] font-semibold border cursor-pointer ${
+                                r.activo ? 'bg-[#ecfdf5] text-[#15803d] border-[#bbf7d0]' : 'bg-[#f1f5f9] text-[#5a6877] border-[#dce2ea]'
+                              }`}
+                            >
+                              {r.activo ? 'Activa' : 'Inactiva'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => startEditRule(r)}
+                              className="text-[#3b4990] hover:text-[#1e293b] cursor-pointer p-0.5"
+                              title="Editar umbral o recomendación"
+                            >
+                              <Pencil size={13} />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteRule(r.regla_id)}
+                              className="text-[#b91c1c] hover:underline cursor-pointer p-0.5"
+                              title="Eliminar regla"
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -220,7 +379,9 @@ export const AdminPage: React.FC = () => {
                     {l.estado_validacion}
                   </span>
                 </div>
-                <p className="text-[#334155] mt-0.5 line-clamp-2">{l.resumen_texto}</p>
+                <p className="text-[#334155] mt-1 whitespace-pre-line text-[11.5px] leading-relaxed">
+                  {String(l.resumen_texto || '').replace(/\s*\|\s*/g, '\n')}
+                </p>
               </div>
             ))}
           </div>

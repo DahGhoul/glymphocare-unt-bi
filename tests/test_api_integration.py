@@ -38,6 +38,7 @@ def test_health_and_v2_dashboards():
     kpis = ex.json()["kpis"]
     for key in ("kpi_01", "kpi_02", "kpi_03", "kpi_04", "kpi_05"):
         assert key in kpis
+    assert len(ex.json().get("insights", [])) >= 3
 
     psqi = client.get("/api/dashboard/psqi", headers=headers)
     assert psqi.status_code == 200
@@ -63,11 +64,19 @@ def test_participant_rbac_and_reports_sql():
 
     own = client.get("/api/dashboard/participants/UNT-001", headers=p_headers)
     assert own.status_code == 200
+    own_data = own.json()
+    assert len(own_data.get("individual_insights", [])) >= 2
+    assert own_data["alps_history"][0]["dxx_proy"] is not None
     forbidden = client.get("/api/dashboard/participants/UNT-002", headers=p_headers)
     assert forbidden.status_code == 403
 
     adm_tok = _login("admin@glymphocare.edu.pe")
     a_headers = {"Authorization": f"Bearer {adm_tok}"}
+
+    rules_res = client.get("/api/admin/rules", headers=a_headers)
+    assert rules_res.status_code == 200
+    assert len(rules_res.json()) >= 6
+    assert "disparos_activos" in rules_res.json()[0]
 
     for rtype in ("facultades", "evolucion", "asociacion_reglas"):
         rep = client.get(f"/api/reports/preview/{rtype}", headers=a_headers)

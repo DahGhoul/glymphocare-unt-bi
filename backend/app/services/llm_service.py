@@ -2,8 +2,8 @@
 Servicio de Interpretacion con IA Generativa Acotada y Auditada (RF-10, RNF-07).
 Utiliza Google Gemini API unicamente para redactar lectura comprensible de KPIs
 PSQI + DTI-ALPS y reglas deterministas ya calculadas (sin entrenar modelos ni
-emitir diagnosticos medicos). Valida cada salida y la registra en
-glympho_oltp.interpretacion_gemini.
+emitir diagnosticos medicos). Valida cada salida, guarda el formato estructurado
+completo y lo registra en glympho_oltp.interpretacion_gemini.
 """
 
 from __future__ import annotations
@@ -34,71 +34,82 @@ def _build_local_fallback_interpretation(scope: str, payload: Dict[str, Any]) ->
         d_alps = kpis.get("DELTA_ALPS")
         comps = payload.get("componentes", {})
         alt_comps = [f"{k} ({v}/3)" for k, v in comps.items() if v is not None and int(v) >= 2]
+        leves = [f"{k} ({v}/3)" for k, v in comps.items() if v is not None and int(v) == 1]
 
         subj = (
-            f"El participante {cod} presenta un PSQI actual de {psqi} pts "
-            f"({'mal dormidor > 5' if (psqi or 0) > 5 else 'buen dormidor <= 5'})"
-            + (f" con variacion longitudinal Delta PSQI = {d_psqi:+d}." if d_psqi is not None else ".")
+            f"{cod} registra un PSQI global actual de {psqi}/21 pts "
+            f"({'mal dormidor (> 5)' if (psqi or 0) > 5 else 'buen dormidor (<= 5)'})"
+            + (
+                f", con una variación longitudinal de {d_psqi:+d} pts "
+                f"({'mejoría del descanso' if d_psqi < 0 else 'deterioro longitudinal' if d_psqi > 0 else 'sin cambio'})."
+                if d_psqi is not None
+                else "."
+            )
         )
-        crit = (
-            "Componentes PSQI con mayor alteracion (>= 2): " + ", ".join(alt_comps) + "."
-            if alt_comps
-            else "Ningun componente individual del PSQI supera el umbral critico (>= 2)."
-        )
+        if alt_comps:
+            crit = "Componentes críticos (>= 2/3): " + ", ".join(alt_comps) + "."
+        elif leves:
+            crit = "Sin componentes críticos (>= 2/3); se observan puntajes leves (1/3) en " + ", ".join(leves) + "."
+        else:
+            crit = "Todos los componentes C1–C7 se mantienen en nivel óptimo (0/3)."
+
         alps_txt = (
-            f"El marcador subrogado DTI-ALPS registra {alps:.4f} "
-            f"({'funcion preservada >= 1.30' if alps >= 1.30 else 'por debajo del rango preservado < 1.30'})"
-            + (f" (Delta ALPS = {d_alps:+.4f}). " if d_alps is not None else ". ")
-            + "Nota metodologica: el indice DTI-ALPS aproxima la difusividad perivascular y no mide directamente aclaramiento molecular."
+            f"El marcador subrogado DTI-ALPS actual es {alps:.4f} "
+            f"({'función glinfática preservada >= 1.30' if alps >= 1.30 else 'por debajo del rango preservado < 1.30'})"
+            + (f" con ΔALPS = {d_alps:+.4f}. " if d_alps is not None else ". ")
+            + "Limitación: aproxima difusividad del agua perivascular y no mide aclaramiento molecular directo."
             if alps is not None
-            else "Sin medicion DTI-ALPS registrada aun para el participante."
+            else "Sin medición DTI-ALPS registrada todavía."
         )
     else:
         n_part = payload.get("n_participantes", 0)
         tasa_mala = kpis.get("tasa_mala_calidad_pct")
         tasa_alps = kpis.get("tasa_alps_preservado_pct")
         brecha = kpis.get("brecha_kpi03")
+        rho = kpis.get("spearman_rho")
         fac = payload.get("facultad_foco")
 
         subj = (
-            f"Cohorte evaluada (n = {n_part} participantes): la tasa de mala calidad del sueno (PSQI > 5) es {tasa_mala}% "
-            f"y la proporcion con funcion glinfatica preservada (DTI-ALPS >= 1.30) alcanza {tasa_alps}%."
-            + (f" Subgrupo en analisis: {fac}." if fac else "")
+            f"En la cohorte analizada (n = {n_part} estudiantes UNT), la tasa de mala calidad del sueño (PSQI > 5) es {tasa_mala}% "
+            f"y la función glinfática preservada (DTI-ALPS >= 1.30) alcanza {tasa_alps}%."
+            + (f" Segmento activo: {fac}." if fac else "")
         )
         crit = payload.get("resumen_componentes") or (
-            "El desglose por componentes (C1-C7) permite identificar latencia, duracion y disfuncion diurna como ejes de deterioro."
+            "El desglose por componentes (C1–C7) identifica latencia (C2), duración (C3), eficiencia (C4) y disfunción diurna (C7) como principales focos."
         )
         alps_txt = (
-            f"La brecha descriptiva de DTI-ALPS entre buenos y malos dormidores (KPI-03) es {brecha} "
-            f"(marcador subrogado no invasivo de difusividad perivascular)."
+            f"La brecha glinfática entre buenos y malos dormidores (KPI-03) es {brecha}"
+            + (f" (Spearman rho = {rho}). " if rho is not None else ". ")
+            + "El DTI-ALPS se interpreta estrictamente como marcador subrogado no invasivo de difusividad perivascular."
             if brecha is not None
-            else "El indice DTI-ALPS muestra distribucion consistente con la literatura como marcador subrogado no invasivo."
+            else "La distribución DTI-ALPS concuerda con el marco de marcador subrogado no invasivo."
         )
 
-    plan = [a["texto_recomendacion"] for a in alerts[:3]]
-    if not plan:
-        plan = [
-            "Mantener horario regular de acostarse y levantarse (+/- 30 min) y desconexion de pantallas 60 min antes de dormir.",
-            "Sostener seguimiento periodico mediante PSQI (cada 4 semanas) para monitorear C1-C7.",
+    plan = [a["texto_recomendacion"] for a in alerts[:3] if a.get("texto_recomendacion")]
+    while len(plan) < 3:
+        defaults = [
+            "Mantener horario fijo de acostarse y levantarse (+/- 30 min) incluso en fines de semana para estabilizar C2 (latencia) y C4 (eficiencia).",
+            "Evitar exposición a pantallas luminosas 60 minutos antes de dormir y limitar cafeína vespertina después de las 14:00 h.",
+            "Sostener reevaluación periódica del PSQI cada 4 semanas para verificar la estabilidad de C1–C7 y la función glinfática (DTI-ALPS).",
         ]
+        cand = defaults[len(plan)]
+        if cand not in plan:
+            plan.append(cand)
+        else:
+            break
 
     return {
-        "modelo_llm": "Sintesis Local Basada en Reglas",
+        "modelo_llm": "Síntesis Clínica Determinista",
         "estado_validacion": "APROBADA",
         "resumen_ejecutivo": subj,
         "componentes_psqi_criticos": crit,
         "lectura_dti_alps": alps_txt,
         "plan_accion": plan,
-        "aviso_no_clinico": "Interpretacion orientativa acotada a KPIs calculados (PSQI y marcador subrogado DTI-ALPS). No constituye diagnostico medico ni prediccion.",
+        "aviso_no_clinico": "Interpretación orientativa acotada a KPIs calculados (PSQI y marcador subrogado DTI-ALPS). No constituye diagnóstico médico ni predicción.",
     }
 
 
 def validate_ai_output(parsed: Dict[str, Any], payload: Dict[str, Any]) -> Tuple[str, Optional[str]]:
-    """
-    Valida automaticamente que la respuesta de Gemini no contradiga las cifras reales
-    ni introduzca afirmaciones diagnosticas o predictivas prohibidas.
-    Retorna ("APROBADA", None) o ("RECHAZADA", motivo).
-    """
     required = ("resumen_ejecutivo", "componentes_psqi_criticos", "lectura_dti_alps", "plan_accion")
     for k in required:
         if k not in parsed or not parsed[k]:
@@ -116,7 +127,6 @@ def validate_ai_output(parsed: Dict[str, Any], payload: Dict[str, Any]) -> Tuple
     if _FORBIDDEN_PHRASES.search(full_text):
         return "RECHAZADA", "Contiene lenguaje diagnostico o predictivo no permitido"
 
-    # Verificar consistencia de corte PSQI > 5 en modo participante
     kpis = payload.get("kpis", {})
     psqi = kpis.get("PSQI")
     if psqi is not None:
@@ -139,11 +149,18 @@ def _persist_interpretation(
 ) -> Optional[int]:
     from app.core.database import get_db_conn
 
+    plan_str = "; ".join(str(x) for x in result.get("plan_accion", [])[:3])
     resumen_plano = (
-        f"{result.get('resumen_ejecutivo', '')} | "
-        f"Componentes: {result.get('componentes_psqi_criticos', '')} | "
-        f"DTI-ALPS: {result.get('lectura_dti_alps', '')}"
+        f"{result.get('resumen_ejecutivo', '')}\n"
+        f"• Componentes PSQI: {result.get('componentes_psqi_criticos', '')}\n"
+        f"• Lectura DTI-ALPS: {result.get('lectura_dti_alps', '')}\n"
+        f"• Recomendaciones: {plan_str}"
     ).strip()
+
+    stored_payload = {
+        **payload,
+        "structured": result,
+    }
 
     try:
         with get_db_conn() as conn:
@@ -164,7 +181,7 @@ def _persist_interpretation(
                         nivel_resumen,
                         estado_validacion,
                         resumen_plano,
-                        json.dumps(payload, default=str),
+                        json.dumps(stored_payload, default=str),
                     ),
                 )
                 iid = int(cur.fetchone()["interpretacion_id"])
@@ -195,18 +212,18 @@ async def generate_ai_interpretation(
         return {**fallback, "interpretacion_id": iid, "provider_used": fallback["modelo_llm"]}
 
     prompt = (
-        "Eres un asistente cientifico acotado para Inteligencia de Negocios en Higiene del Sueno (GlymphoCare, UNT). "
+        "Eres un especialista en Inteligencia de Negocios aplicada a Higiene del Sueño Universitario (GlymphoCare, UNT). "
         "REGLAS ESTRICTAS:\n"
-        "1. NO entrenes ni menciones predicciones futuras ni emitas diagnosticos medicos ni prescribas farmacos.\n"
-        "2. Interpreta EXCLUSIVAMENTE las cifras reales provistas en el JSON (PSQI componentes C1-C7, Indice DTI-ALPS como marcador subrogado no invasivo de difusividad perivascular y las reglas deterministas disparadas).\n"
-        "3. No inventes cifras ni menciones datos personales identificables.\n\n"
+        "1. NO entrenes ni menciones modelos predictivos ni pronósticos ni emitas diagnósticos médicos ni prescribas fármacos.\n"
+        "2. Interpreta EXCLUSIVAMENTE las cifras reales del JSON (PSQI componentes C1-C7, Índice DTI-ALPS como marcador subrogado no invasivo y reglas deterministas activas).\n"
+        "3. Redacta en español claro, clínico-pedagógico y directo, citando puntajes reales.\n\n"
         f"Alcance: {nivel_resumen}\n"
         f"Datos JSON: {json.dumps(payload, ensure_ascii=False, default=str)}\n\n"
-        "Responde UNICAMENTE con un JSON valido con estas 4 claves:\n"
-        "1. 'resumen_ejecutivo' (2-3 oraciones claras sobre PSQI y evolucion)\n"
-        "2. 'componentes_psqi_criticos' (que componente C1-C7 falla y explica el deterioro)\n"
-        "3. 'lectura_dti_alps' (lectura del indice DTI-ALPS respetando que es marcador subrogado no invasivo)\n"
-        "4. 'plan_accion' (lista de 3 recomendaciones practicas derivadas de las reglas activas)"
+        "Responde UNICAMENTE con un objeto JSON válido con estas 4 claves exactas:\n"
+        "1. 'resumen_ejecutivo': 2-3 oraciones contrastando PSQI actual, tendencia/delta y estado global.\n"
+        "2. 'componentes_psqi_criticos': análisis específico de los componentes C1-C7 más elevados o que mejoraron/empeoraron.\n"
+        "3. 'lectura_dti_alps': lectura del Índice DTI-ALPS (vs umbral preservado 1.30 y P25) aclarando que es marcador subrogado no invasivo.\n"
+        "4. 'plan_accion': lista de EXACTAMENTE 3 recomendaciones concretas y prácticas de higiene del sueño y seguimiento BI adaptadas al caso."
     )
 
     candidate_models = []
@@ -241,17 +258,17 @@ async def generate_ai_interpretation(
                             f"Gemini ({model_name})", nivel_resumen, "RECHAZADA",
                             {**parsed, "motivo_rechazo": reject_reason}, payload,
                         )
-                        iid = _persist_interpretation(
-                            participante_id, recomendacion_id, facultad_id,
-                            f"Respaldo Validado (post-rechazo {model_name})", nivel_resumen, "APROBADA",
-                            fallback, payload,
-                        )
-                        return {
+                        out_fb = {
                             **fallback,
-                            "interpretacion_id": iid,
-                            "estado_validacion": "APROBADA",
+                            "modelo_llm": f"Respaldo Validado (post-rechazo {model_name})",
                             "provider_used": f"Respaldo Validado ({model_name} rechazado: {reject_reason})",
                         }
+                        iid = _persist_interpretation(
+                            participante_id, recomendacion_id, facultad_id,
+                            out_fb["modelo_llm"], nivel_resumen, "APROBADA", out_fb, payload,
+                        )
+                        out_fb["interpretacion_id"] = iid
+                        return out_fb
 
                     out = {
                         "modelo_llm": f"Google Gemini ({model_name})",
@@ -260,8 +277,8 @@ async def generate_ai_interpretation(
                         "resumen_ejecutivo": parsed.get("resumen_ejecutivo", ""),
                         "componentes_psqi_criticos": parsed.get("componentes_psqi_criticos", ""),
                         "lectura_dti_alps": parsed.get("lectura_dti_alps", ""),
-                        "plan_accion": parsed.get("plan_accion", []),
-                        "aviso_no_clinico": "Interpretacion orientativa acotada y validada sobre KPIs reales (PSQI + marcador subrogado DTI-ALPS). Sin modelos predictivos ni diagnostico medico.",
+                        "plan_accion": parsed.get("plan_accion", []) or fallback["plan_accion"],
+                        "aviso_no_clinico": "Interpretación orientativa acotada y validada sobre KPIs reales (PSQI + marcador subrogado DTI-ALPS). Sin modelos predictivos ni diagnóstico médico.",
                     }
                     iid = _persist_interpretation(
                         participante_id, recomendacion_id, facultad_id,
@@ -274,12 +291,13 @@ async def generate_ai_interpretation(
                     continue
         raise last_exc or RuntimeError("No se obtuvo respuesta de Gemini")
     except Exception as exc:
+        out_fb = {
+            **fallback,
+            "provider_used": f"Respaldo Determinista ({type(exc).__name__})",
+        }
         iid = _persist_interpretation(
             participante_id, recomendacion_id, facultad_id,
-            fallback["modelo_llm"], nivel_resumen, "APROBADA", fallback, payload,
+            fallback["modelo_llm"], nivel_resumen, "APROBADA", out_fb, payload,
         )
-        return {
-            **fallback,
-            "interpretacion_id": iid,
-            "provider_used": f"Respaldo Local ({type(exc).__name__})",
-        }
+        out_fb["interpretacion_id"] = iid
+        return out_fb

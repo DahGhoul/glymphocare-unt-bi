@@ -48,20 +48,34 @@ export const GlymphaticPage: React.FC = () => {
   const byCat: any[] = data?.by_category || [];
   const byPipe: any[] = data?.by_pipeline || [];
 
+  const psqiVals = points.map((pt) => Number(pt.psqi_global));
+  const minPsqi = psqiVals.length ? Math.min(...psqiVals) : 0;
+  const maxPsqi = psqiVals.length ? Math.max(...psqiVals) : 20;
+  const hasTrend = points.length >= 2 && stats.slope != null && stats.intercept != null;
+  const trendLineData = hasTrend
+    ? [
+        [minPsqi, Number((stats.slope * minPsqi + stats.intercept).toFixed(4))],
+        [maxPsqi, Number((stats.slope * maxPsqi + stats.intercept).toFixed(4))],
+      ]
+    : [];
+
   const scatterOption: EChartsOption = {
     tooltip: {
       trigger: 'item',
       formatter: (p: any) => {
+        if (p.seriesName === 'Tendencia lineal') return `Tendencia lineal (pendiente=${stats.slope})`;
         const pt = points[p.dataIndex];
         if (!pt) return '';
         return `${pt.codigo} (${pt.facultad})<br/>PSQI: <b>${pt.psqi_global}</b><br/>DTI-ALPS: <b>${pt.indice_alps.toFixed(4)}</b><br/>${pt.pipeline}`;
       },
     },
-    grid: { left: 50, right: 24, top: 30, bottom: 42 },
+    legend: { data: ['Participantes', 'Tendencia lineal'], top: 0, textStyle: { fontSize: 11 } },
+    grid: { left: 50, right: 40, top: 34, bottom: 42 },
     xAxis: { type: 'value', name: 'PSQI Global (0–21)', nameLocation: 'middle', nameGap: 25, min: 0, max: 20 },
     yAxis: { type: 'value', name: 'Índice DTI-ALPS', min: 0.95, max: 1.95 },
     series: [
       {
+        name: 'Participantes',
         type: 'scatter',
         symbolSize: 9,
         data: points.map((pt) => ({
@@ -71,44 +85,74 @@ export const GlymphaticPage: React.FC = () => {
         markLine: {
           silent: true,
           lineStyle: { type: 'dashed', color: '#3b4990' },
+          label: {
+            show: true,
+            position: 'insideEndTop',
+            formatter: '{b}',
+            fontSize: 10,
+            color: '#3b4990',
+            backgroundColor: 'rgba(255,255,255,0.85)',
+            padding: [1, 3],
+          },
           data: [
-            { yAxis: 1.3, name: 'ALPS preservado (1.30)' },
-            { xAxis: 5, name: 'Corte PSQI (>5)' },
+            { yAxis: 1.3, name: 'ALPS 1.30' },
+            ...(stats.alps_p25 != null ? [{ yAxis: Number(stats.alps_p25), name: `P25 (${Number(stats.alps_p25).toFixed(2)})` }] : []),
+            { xAxis: 5, name: 'PSQI=5' },
           ],
         },
+      },
+      {
+        name: 'Tendencia lineal',
+        type: 'line',
+        symbol: 'none',
+        data: trendLineData,
+        lineStyle: { color: '#b91c1c', width: 2, type: 'solid' },
+        itemStyle: { color: '#b91c1c' },
       },
     ],
   };
 
   const catAlpsOption: EChartsOption = {
     tooltip: { trigger: 'axis' },
-    grid: { left: 50, right: 20, top: 24, bottom: 56 },
+    grid: { left: 50, right: 20, top: 28, bottom: 56 },
     xAxis: {
       type: 'category',
       data: byCat.map((c) => c.categoria),
       axisLabel: { fontSize: 10.5, interval: 0, rotate: 12 },
     },
-    yAxis: { type: 'value', name: 'ALPS promedio', min: 1.0, max: 1.8 },
+    yAxis: { type: 'value', name: 'ALPS promedio', min: 1.0, max: 1.85 },
     series: [
       {
         type: 'bar',
         barMaxWidth: 42,
         data: byCat.map((c) => c.alps_promedio),
         itemStyle: { color: '#3b4990', borderRadius: [4, 4, 0, 0] },
-        label: { show: true, position: 'top', formatter: '{c}', fontSize: 11 },
+        label: {
+          show: true,
+          position: 'top',
+          formatter: (p: any) => `${Number(p.value).toFixed(3)} (n=${byCat[p.dataIndex]?.n ?? 0})`,
+          fontSize: 10.5,
+          fontWeight: 600,
+          color: '#1e293b',
+        },
       },
     ],
   };
 
   return (
     <div>
-      <div className="mb-3">
-        <h1 className="text-[20px] font-bold text-[#14202b]">
-          Limpieza Cerebral · Marcador Subrogado DTI-ALPS (MRI-DTI)
-        </h1>
-        <p className="text-[13px] text-[#5a6877]">
-          Escala de razón continua adimensional (Taoka et al., 2017). Valores &ge; 1.30 reflejan función glinfática preservada en adultos jóvenes.
-        </p>
+      <div className="flex flex-wrap items-start justify-between gap-2 mb-3">
+        <div>
+          <h1 className="text-[20px] font-bold text-[#14202b]">
+            Limpieza Cerebral · Marcador Subrogado DTI-ALPS (MRI-DTI)
+          </h1>
+          <p className="text-[13px] text-[#5a6877]">
+            Escala de razón continua adimensional (Taoka et al., 2017). Valores &ge; 1.30 reflejan función glinfática preservada en adultos jóvenes.
+          </p>
+        </div>
+        <span className="text-[11px] font-mono-num font-semibold px-2.5 py-1 rounded bg-[#eef2ff] text-[#3b4990] border border-[#c7d2fe]">
+          VI (PSQI Ordinal 0–21) → VD (DTI-ALPS Razón Continua)
+        </span>
       </div>
 
       {data?.limitacion_conceptual && (

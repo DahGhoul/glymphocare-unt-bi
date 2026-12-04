@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import type { EChartsOption } from 'echarts';
 import { EChartBox } from '../components/EChartBox';
 import { FilterBar } from '../components/FilterBar';
@@ -44,8 +45,11 @@ export const SubjectiveQualityPage: React.FC = () => {
         label: {
           show: true,
           position: 'top',
-          formatter: (p: any) => `${cats[p.dataIndex]?.porcentaje ?? 0}%`,
-          fontSize: 11,
+          formatter: (p: any) =>
+            `${cats[p.dataIndex]?.cantidad ?? 0} (${cats[p.dataIndex]?.porcentaje ?? 0}%)`,
+          fontSize: 10.5,
+          fontWeight: 600,
+          color: '#14202b',
         },
       },
     ],
@@ -61,6 +65,14 @@ export const SubjectiveQualityPage: React.FC = () => {
     series: [
       {
         type: 'radar',
+        symbolSize: 6,
+        label: {
+          show: true,
+          fontSize: 10.5,
+          fontWeight: 600,
+          color: '#0f766e',
+          formatter: (p: any) => Number(p.value).toFixed(2),
+        },
         data: [
           {
             value: comps.map((c) => c.promedio),
@@ -166,13 +178,44 @@ export const SubjectiveQualityPage: React.FC = () => {
             </div>
 
             {boxFacs.length > 0 && (
-              <EChartBox
-                title="Dispersión del PSQI Global por Facultad"
-                subtitle="Mediana, cuartiles y extremos de calidad del sueño entre facultades."
-                option={boxplotOption}
-                height={265}
-                provenance="Dimensión: dim_participante.facultad"
-              />
+              <div className="space-y-2">
+                <EChartBox
+                  title="Dispersión del PSQI Global por Facultad"
+                  subtitle="Mediana, cuartiles y extremos de calidad del sueño entre facultades."
+                  option={boxplotOption}
+                  height={235}
+                  provenance="Dimensión: dim_participante.facultad"
+                />
+                <div className="bg-white border border-[#dce2ea] rounded-lg px-3 py-2 overflow-x-auto">
+                  <table className="w-full text-[11px] font-mono-num border-collapse">
+                    <thead>
+                      <tr className="text-[#5a6877] border-b border-[#eef2f6] text-left">
+                        <th className="py-1 pr-2 font-sans">Facultad</th>
+                        <th className="py-1 px-1 text-right">Mín</th>
+                        <th className="py-1 px-1 text-right">Q1</th>
+                        <th className="py-1 px-1 text-right text-[#0f766e]">Mediana</th>
+                        <th className="py-1 px-1 text-right">Q3</th>
+                        <th className="py-1 pl-1 text-right">Máx</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {boxFacs.map((fac, idx) => {
+                        const row = boxVals[idx] || [];
+                        return (
+                          <tr key={fac} className="border-b border-[#f8fafc]">
+                            <td className="py-1 pr-2 font-sans text-[#14202b] truncate max-w-[140px]">{fac}</td>
+                            <td className="py-1 px-1 text-right">{row[0] ?? '–'}</td>
+                            <td className="py-1 px-1 text-right">{row[1] ?? '–'}</td>
+                            <td className="py-1 px-1 text-right font-bold text-[#0f766e]">{row[2] ?? '–'}</td>
+                            <td className="py-1 px-1 text-right">{row[3] ?? '–'}</td>
+                            <td className="py-1 pl-1 text-right">{row[4] ?? '–'}</td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
             )}
           </div>
 
@@ -195,7 +238,11 @@ export const SubjectiveQualityPage: React.FC = () => {
                 <tbody>
                   {topRisk.map((r) => (
                     <tr key={r.codigo} className="border-b border-[#eef2f6] odd:bg-white even:bg-[#f8fafc]">
-                      <td className="py-1.5 px-3 font-mono-num font-semibold text-[#14202b]">{r.codigo}</td>
+                      <td className="py-1.5 px-3 font-mono-num font-semibold">
+                        <Link to={`/participantes?codigo=${r.codigo}`} className="text-[#0f766e] hover:underline">
+                          {r.codigo}
+                        </Link>
+                      </td>
                       <td className="py-1.5 px-3 text-[#334155]">
                         {r.facultad} · <span className="text-[#5a6877]">{r.carrera}</span>
                       </td>

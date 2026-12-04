@@ -52,7 +52,7 @@ export const ExecutiveDashboardPage: React.FC = () => {
   const facultyChartOption: EChartsOption = {
     tooltip: { trigger: 'axis' },
     legend: { data: ['% Mala calidad (PSQI > 5)', 'Índice DTI-ALPS'], top: 0, textStyle: { fontSize: 11 } },
-    grid: { left: 45, right: 45, top: 36, bottom: 52 },
+    grid: { left: 45, right: 45, top: 46, bottom: 52 },
     xAxis: {
       type: 'category',
       data: byFac.map((f) => f.facultad),
@@ -69,6 +69,15 @@ export const ExecutiveDashboardPage: React.FC = () => {
         barMaxWidth: 34,
         data: byFac.map((f) => f.tasa_mala_calidad_pct),
         itemStyle: { color: '#0f766e', borderRadius: [3, 3, 0, 0] },
+        label: {
+          show: true,
+          position: 'insideTop',
+          distance: 6,
+          formatter: '{c}%',
+          fontSize: 10.5,
+          fontWeight: 600,
+          color: '#ffffff',
+        },
       },
       {
         name: 'Índice DTI-ALPS',
@@ -79,6 +88,18 @@ export const ExecutiveDashboardPage: React.FC = () => {
         data: byFac.map((f) => f.alps_promedio),
         itemStyle: { color: '#3b4990' },
         lineStyle: { width: 2.5, color: '#3b4990' },
+        label: {
+          show: true,
+          position: 'top',
+          distance: 8,
+          formatter: (p: any) => (p.value != null ? Number(p.value).toFixed(2) : ''),
+          fontSize: 10.5,
+          fontWeight: 600,
+          color: '#3b4990',
+          backgroundColor: 'rgba(255,255,255,0.9)',
+          padding: [1, 3],
+          borderRadius: 2,
+        },
       },
     ],
   };
@@ -86,7 +107,7 @@ export const ExecutiveDashboardPage: React.FC = () => {
   const timelineChartOption: EChartsOption = {
     tooltip: { trigger: 'axis' },
     legend: { data: ['PSQI promedio', 'DTI-ALPS promedio'], top: 0, textStyle: { fontSize: 11 } },
-    grid: { left: 42, right: 48, top: 36, bottom: 32 },
+    grid: { left: 42, right: 48, top: 44, bottom: 32 },
     xAxis: { type: 'category', data: timeline.map((t) => t.periodo), axisLabel: { fontSize: 11 } },
     yAxis: [
       { type: 'value', name: 'PSQI (0-21)', min: 0, max: 14, axisLabel: { fontSize: 11 } },
@@ -96,17 +117,37 @@ export const ExecutiveDashboardPage: React.FC = () => {
       {
         name: 'PSQI promedio',
         type: 'line',
+        symbolSize: 8,
         data: timeline.map((t) => t.psqi_promedio),
         itemStyle: { color: '#b45309' },
         lineStyle: { width: 2.5 },
+        label: {
+          show: true,
+          position: 'top',
+          distance: 8,
+          formatter: (p: any) => (p.value != null ? Number(p.value).toFixed(1) : ''),
+          fontSize: 11,
+          fontWeight: 600,
+          color: '#b45309',
+        },
       },
       {
         name: 'DTI-ALPS promedio',
         type: 'line',
         yAxisIndex: 1,
+        symbolSize: 8,
         data: timeline.map((t) => t.alps_promedio),
         itemStyle: { color: '#0f766e' },
         lineStyle: { width: 2.5 },
+        label: {
+          show: true,
+          position: 'bottom',
+          distance: 8,
+          formatter: (p: any) => (p.value != null ? Number(p.value).toFixed(3) : ''),
+          fontSize: 11,
+          fontWeight: 600,
+          color: '#0f766e',
+        },
       },
     ],
   };
@@ -203,6 +244,34 @@ export const ExecutiveDashboardPage: React.FC = () => {
             )}
           </div>
 
+          {(data?.insights || []).length > 0 && (
+            <div className="bg-white border border-[#dce2ea] rounded-lg p-4 mb-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+                <div>
+                  <h2 className="text-[14px] font-semibold text-[#14202b]">
+                    Hallazgos Automáticos BI (Insights de Cohorte)
+                  </h2>
+                  <p className="text-[12px] text-[#5a6877]">
+                    Síntesis cuantitativa generada directamente desde los agregados del Data Mart sobre los filtros activos.
+                  </p>
+                </div>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {(data.insights as any[]).map((ins, idx) => (
+                  <div
+                    key={idx}
+                    className={`p-3 rounded-lg border-l-4 border border-[#e2e8f0] bg-[#f8fafc] ${
+                      ins.tipo === 'warn' ? 'border-l-[#b45309]' : 'border-l-[#0f766e]'
+                    }`}
+                  >
+                    <div className="text-[12.5px] font-semibold text-[#14202b]">{ins.titulo}</div>
+                    <p className="text-[12px] text-[#475569] mt-0.5 leading-relaxed">{ins.detalle}</p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             <div className="bg-white border border-[#dce2ea] rounded-lg p-4">
               <div className="flex items-center justify-between mb-3">
@@ -283,22 +352,40 @@ export const ExecutiveDashboardPage: React.FC = () => {
                         <CheckCircle2 size={13} /> {ai.estado_validacion}
                       </span>
                     </div>
-                    <p className="text-[#14202b] leading-relaxed">
-                      <strong>Resumen ejecutivo:</strong> {ai.resumen_ejecutivo}
-                    </p>
-                    <p className="text-[#334155] leading-relaxed">
-                      <strong>Componentes PSQI:</strong> {ai.componentes_psqi_criticos}
-                    </p>
-                    <p className="text-[#334155] leading-relaxed">
-                      <strong>Lectura DTI-ALPS:</strong> {ai.lectura_dti_alps}
-                    </p>
-                    <div>
-                      <strong className="text-[#14202b]">Plan de acción sugerido:</strong>
-                      <ul className="list-disc pl-5 mt-1 space-y-0.5 text-[#334155]">
+                    <div className="p-2.5 rounded border border-[#dce2ea] bg-[#f8fafc]">
+                      <div className="text-[10.5px] font-semibold uppercase tracking-wide text-[#0f766e] mb-0.5">
+                        Resumen Ejecutivo
+                      </div>
+                      <p className="text-[#14202b] leading-relaxed">{ai.resumen_ejecutivo}</p>
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                      <div className="p-2.5 rounded border border-[#fde68a] bg-[#fffbeb]">
+                        <div className="text-[10.5px] font-semibold uppercase tracking-wide text-[#b45309] mb-0.5">
+                          Componentes PSQI Críticos
+                        </div>
+                        <p className="text-[#334155] leading-relaxed">{ai.componentes_psqi_criticos}</p>
+                      </div>
+                      <div className="p-2.5 rounded border border-[#c7d2fe] bg-[#eef2ff]">
+                        <div className="text-[10.5px] font-semibold uppercase tracking-wide text-[#3b4990] mb-0.5">
+                          Lectura DTI-ALPS
+                        </div>
+                        <p className="text-[#334155] leading-relaxed">{ai.lectura_dti_alps}</p>
+                      </div>
+                    </div>
+                    <div className="p-2.5 rounded border border-[#dce2ea] bg-white">
+                      <div className="text-[10.5px] font-semibold uppercase tracking-wide text-[#14202b] mb-1.5">
+                        Plan de Acción Sugerido
+                      </div>
+                      <ol className="space-y-1.5">
                         {ai.plan_accion.map((step, i) => (
-                          <li key={i}>{step}</li>
+                          <li key={i} className="flex items-start gap-2 text-[#334155]">
+                            <span className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-[#e6f4f3] text-[#0f766e] font-mono-num text-[11px] font-bold shrink-0 mt-0.5">
+                              {i + 1}
+                            </span>
+                            <span className="leading-relaxed">{step}</span>
+                          </li>
                         ))}
-                      </ul>
+                      </ol>
                     </div>
                     <div className="flex items-start gap-1.5 p-2 rounded bg-[#fffbeb] border border-[#fde68a] text-[11px] text-[#92400e]">
                       <AlertTriangle size={13} className="shrink-0 mt-0.5" />
