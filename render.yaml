@@ -1,0 +1,18 @@
+services:
+  - type: web
+    name: glymphocare-unt-bi
+    runtime: docker
+    plan: free
+    region: ohio
+    healthCheckPath: /api/health
+    envVars:
+      - key: DATABASE_URL
+        sync: false
+      - key: JWT_SECRET_KEY
+        generateValue: true
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-3.5-flash
+      - key: CORS_ORIGINS
+        value: https://glymphocare-unt-bi.onrender.com

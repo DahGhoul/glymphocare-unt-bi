@@ -1,0 +1,14 @@
+.git
+.venv
+**/__pycache__
+.pytest_cache
+.env
+.env.*
+frontend/node_modules
+frontend/dist
+scripts/integrantes_privado.json
+scripts/_doc_assets
+docs
+tests
+*.docx
+*.zip
