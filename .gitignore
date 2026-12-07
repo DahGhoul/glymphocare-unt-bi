@@ -14,6 +14,7 @@ frontend/dist/
 .env
 *.pem
 *.key
+scripts/
 scripts/_doc_assets/
 scripts/integrantes_privado.json
 
